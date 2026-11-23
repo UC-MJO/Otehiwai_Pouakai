@@ -450,7 +450,7 @@ def get_master_flat(jd, readout, band, date_tol=30, shape=2048, chip=0, camera=N
     normalized before combination, so their individual exposure times
     don't need to match the science frame's.
     """
-    catalogue = config.catalogue_file(f'camera_master_flat_list.csv')
+    catalogue = config.catalogue_file(f'{camera}_master_flat_list.csv')
     try:
         flats = pd.read_csv(catalogue)
     except Exception:
@@ -470,7 +470,7 @@ def get_master_flat(jd, readout, band, date_tol=30, shape=2048, chip=0, camera=N
     readout_ind = dreadout == str(readout)
     band_ind = dband == str(band)
     shape_ind = dshape == int(shape)
-    chip_ind = dchip = int(chip)
+    chip_ind = dchip == int(chip)
 
     mask = readout_ind & shape_ind & band_ind & chip_ind
     good = flats.loc[mask]

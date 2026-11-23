@@ -86,8 +86,8 @@ def open_and_inspect(file, camera=None):
                 else:
                     raise Exception("file found in the wrong folder")
                 entry['date'] = header['DATE-OBS'].strip() + 'T' + header['TIME-OBS'].strip()
-                entry['readout'] = 'Standard moa readout'
-                entry['band'] = camera + '_' + header.get('COLOUR', 'Clear')
+                entry['readout'] = 'standard_moa_readout'
+                entry['band'] = camera + '_' + header.get('COLOUR', 'Clear').strip()
                 obj = header.get('FIELD', None)
                 entry['jd'] = header['JDSTART']
                 entry['chip'] = header['CHIP']

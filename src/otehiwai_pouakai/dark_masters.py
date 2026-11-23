@@ -470,7 +470,7 @@ def get_master_dark(jd, exptime, readout, exp_tol=1, date_tol=3, shape=2048, chi
 
     readout_ind = dreadout == str(readout)
     exp_ind = np.abs(dexptime - float(exptime)) <= exp_tol
-    chip_ind = str(chip) == darks['chip'].values.astype(str)
+    chip_ind = int(chip) == darks['chip'].values.astype(int)
 
     dshape = darks['shape'].values
     shape_ind = dshape.astype(int) == int(shape)
@@ -486,7 +486,6 @@ def get_master_dark(jd, exptime, readout, exp_tol=1, date_tol=3, shape=2048, chi
     diff = (jd - djd).astype(float)
     min_ind = np.argmin(np.abs(diff))
     t_diff = diff[min_ind]
-
     if abs(t_diff) >= date_tol:
         return 'none', -999
 

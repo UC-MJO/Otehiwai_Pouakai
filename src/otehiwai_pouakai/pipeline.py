@@ -35,6 +35,8 @@ from pathlib import Path
 
 from . import config
 
+_CAMERA_SHAPES = {'bc': 2048, 'moa': 4096}
+
 
 def _resolve_stage_inputs(default_glob, input_files=None, input_dir=None, input_glob=None):
     """
@@ -160,7 +162,7 @@ class Pouakai:
                  assess_spatial_variation=True, subtract_background=True,
                  wcs_input_files=None, wcs_input_dir=None, wcs_input_glob=None,
                  cal_input_files=None, cal_input_dir=None, cal_input_glob=None,
-                 camera=None):
+                 camera=None, skip_known_failures=True):
         """
         wcs_input_files, wcs_input_dir, wcs_input_glob :
             Override the WCS stage's candidate frame list. By default
@@ -215,7 +217,7 @@ class Pouakai:
                        'flat_exp_tol': flat_exp_tol,
                        'flat_date_tol': flat_date_tol,
                        'flat_delta_t': flat_delta_t,
-                       'shape': 2048}
+                       'shape': _CAMERA_SHAPES[self.camera]}
 
         if organise_files:
             self._timed_stage('Organising files', self._run_organise, num_cores)
@@ -244,11 +246,13 @@ class Pouakai:
             updated_sci_list = update_df(files, self.camera)
             self.logger.info(f'{len(updated_sci_list)} science frames matched for this run')
             self._run_reduction(updated_sci_list, save_location, extra_conds, num_cores,
-                                 bkg_box_size, bkg_filter_size, subtract_background=subtract_background, camera=self.camera)
+                                 bkg_box_size, bkg_filter_size, subtract_background=subtract_background, camera=self.camera,
+                                 skip_known_failures=skip_known_failures)
 
         if mode in ('modulo', 'wcs'):
             self._run_wcs(save_location, wcs_order, num_cores, wcs_cpulimit, wcs_subprocess_timeout,
-                          input_files=wcs_input_files, input_dir=wcs_input_dir, input_glob=wcs_input_glob)
+                          input_files=wcs_input_files, input_dir=wcs_input_dir, input_glob=wcs_input_glob,
+                          skip_known_failures=skip_known_failures)
 
         if mode in ('modulo', 'cal'):
             self._run_calibration(save_location, num_cores, match_tol_px, isolation_radius_px,
@@ -277,7 +281,8 @@ class Pouakai:
         organise_fli_files(num_cores=num_cores, camera=self.camera, retry_bad=False)
 
     def _run_reduction(self, updated_sci_list, save_location, extra_conds, num_cores,
-                        bkg_box_size, bkg_filter_size, subtract_background=True, camera=None):
+                        bkg_box_size, bkg_filter_size, subtract_background=True, camera=None,
+                        skip_known_failures=True):
         from joblib import Parallel, delayed
         from tqdm import tqdm
         from .core_reduction import reduction_script
@@ -289,7 +294,8 @@ class Pouakai:
             delayed(reduction_script)(
                 updated_sci_list, idx, save_location, extra_conds,
                 bkg_box_size=bkg_box_size, bkg_filter_size=bkg_filter_size,
-                subtract_background=subtract_background, camera=camera
+                subtract_background=subtract_background, camera=camera,
+                skip_known_failures=skip_known_failures
             )
             for idx in tqdm(range(len(updated_sci_list)), desc='Reducing files')
         )
@@ -298,7 +304,7 @@ class Pouakai:
         self.logger.info(f'--- Stage end: Reduction ({dt:.1f}s) ---')
 
     def _run_wcs(self, save_location, wcs_order, num_cores, cpulimit=300, subprocess_timeout=330,
-                 input_files=None, input_dir=None, input_glob=None):
+                 input_files=None, input_dir=None, input_glob=None, skip_known_failures=True):
         from joblib import Parallel, delayed
         from tqdm import tqdm
         from .wcs_compute import wcs_astrometrynet_local
@@ -316,6 +322,7 @@ class Pouakai:
             delayed(wcs_astrometrynet_local)(
                 save_location, filename, wcs_order,
                 cpulimit=cpulimit, subprocess_timeout=subprocess_timeout,
+                skip_known_failures=skip_known_failures
             )
             for filename in tqdm(red_files, desc='WCS Solving')
         )
