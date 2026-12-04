@@ -9,6 +9,7 @@ import pytest
 from astropy.io import fits
 
 from otehiwai_pouakai import config
+from otehiwai_pouakai.noise_model import DETECTORS
 
 
 pytestmark = pytest.mark.integration
@@ -89,6 +90,14 @@ def test_reduction_records_output_only_after_compression(monkeypatch, tmp_path, 
         assert failures['reason'].str.contains('failed to write output', regex=False).all()
     else:
         np.testing.assert_array_equal(fits.getdata(product), np.full((16, 16), 45.))
+        # ERR: Poisson on the 90 ADU signal plus the read noise of the
+        # frame and of the single-frame master dark, divided by the flat.
+        detector = DETECTORS['2MHZ']
+        expected = np.sqrt(90. / detector['gain'] + 2 * detector['rn_adu'] ** 2) / 2.
+        with fits.open(product) as hdul:
+            assert hdul['ERR'].header['BUNIT'] == 'adu'
+            assert hdul[0].header['GAIN'] == detector['gain']
+            np.testing.assert_allclose(hdul['ERR'].data, np.full((16, 16), expected), rtol=1e-6)
         assert not product.with_suffix('').exists()
         assert manifest['status'].tolist() == ['success']
         assert manifest['output_path'].tolist() == [str(product)]

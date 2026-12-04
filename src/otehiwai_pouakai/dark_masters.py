@@ -376,9 +376,10 @@ def _bc_master_darks(dark_list):
 
     header['MASTER'] = True
     header['SIGCLIP'] = True
+    header['NCOMBINE'] = (len(files), 'Frames combined into this master')
 
     phdu = fits.PrimaryHDU(master, header)
-    ehdu = fits.ImageHDU(std)
+    ehdu = fits.ImageHDU(std, name='STD')
 
     hdul = fits.HDUList([phdu, ehdu])
 

@@ -501,7 +501,8 @@ def pick_safe_group_separation(positions, requested_min_separation=13,
 def photometry(data_bkg, epsf, positions, daofind, progress_bar=False,
                max_iter=30, tol=1e-4, size=15, min_separation=13, fwhm=3.2,
                auto_limit_group_size=True, max_group_size=25,
-               min_separation_floor=2.0, backoff_attempts=4, use_grouping=True):
+               min_separation_floor=2.0, backoff_attempts=4, use_grouping=True,
+               error=None):
     """
     Iterative PSF-based centroiding and photometry using
     IterativePSFPhotometry.
@@ -510,6 +511,11 @@ def photometry(data_bkg, epsf, positions, daofind, progress_bar=False,
     ----------
     data_bkg : 2D ndarray
         Background-subtracted image.
+    error : 2D ndarray or None
+        1-sigma uncertainty per pixel in the units of `data_bkg` (the
+        ERR extension written at reduction). When given, the fit is
+        weighted by it and the returned flux_err follows from the pixel
+        noise; otherwise the fit is unweighted as before.
     epsf : EPSFModel
         Normalized ePSF model.
     positions : array_like
@@ -606,7 +612,7 @@ def photometry(data_bkg, epsf, positions, daofind, progress_bar=False,
         )
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            return psf_photometry_obj(nddata.data)
+            return psf_photometry_obj(nddata.data, error=error)
 
     if auto_limit_group_size:
         safe_sep, largest = pick_safe_group_separation(
@@ -631,7 +637,7 @@ def photometry(data_bkg, epsf, positions, daofind, progress_bar=False,
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                result_tab = psf_photometry_obj(nddata.data)
+                result_tab = psf_photometry_obj(nddata.data, error=error)
             return result_tab
         except RecursionError as e:
             last_exc = e
@@ -678,13 +684,21 @@ def fwhm_compute(epsf):
     return np.mean(fwhm_image_pixels)
 
 
-def do_aperture_photometry(data, positions, fwhm=2.5, gain=None, redflat_systematic=None):
+def do_aperture_photometry(data, positions, fwhm=2.5, gain=None, redflat_systematic=None,
+                           error=None):
     """
     Simple circular-aperture photometry with annulus-based background
     subtraction.
 
     Parameters
     ----------
+    error : 2D ndarray or None
+        1-sigma uncertainty per pixel (the ERR extension). When given,
+        the source and sky pixel noise inside the aperture is the sum of
+        the pixel variances, so `gain` is not used, and `bkg_err` holds
+        only the uncertainty of the background estimate (plus the
+        REDFLAT term); when None the sky noise is taken from the annulus
+        scatter and the source noise from `gain`, as before.
     redflat_systematic : float or None
         Frame-wide background-residual-flatness diagnostic (the REDFLAT
         FITS header value, in the same flux units as `data`), computed
@@ -725,21 +739,24 @@ def do_aperture_photometry(data, positions, fwhm=2.5, gain=None, redflat_systema
     bkg = ap_stats.median
     bkg_std = ap_stats.std
 
-    phot = aperture_photometry(data, ap)
+    phot = aperture_photometry(data, ap, error=error)
     flux = phot['aperture_sum'] - bkg * ap.area
 
     N_ap = ap.area
     N_ann = ann.area
 
-    var_bkg = (N_ap * bkg_std**2 + (N_ap**2 / N_ann) * bkg_std**2)
+    if error is not None:
+        var_bkg = (N_ap**2 / N_ann) * bkg_std**2
+        var_src = np.asarray(phot['aperture_sum_err'])**2
+    else:
+        var_bkg = (N_ap * bkg_std**2 + (N_ap**2 / N_ann) * bkg_std**2)
+        if gain is not None:
+            var_src = np.maximum(flux, 0) / gain
+        else:
+            var_src = 0.0
 
     if redflat_systematic is not None and np.isfinite(redflat_systematic):
         var_bkg = var_bkg + N_ap * redflat_systematic**2
-
-    if gain is not None:
-        var_src = np.maximum(flux, 0) / gain
-    else:
-        var_src = 0.0
 
     var_tot = var_src + var_bkg
     err = np.sqrt(var_tot)
@@ -754,7 +771,7 @@ def compute_aperture_correction(data, positions, psf_flux, fwhm, gain=None,
                                  r_large_factor=3.0, snr_min=50,
                                  redflat_systematic=None,
                                  corr_min=0.5, corr_max=5.0,
-                                 max_contamination_frac=0.05):
+                                 max_contamination_frac=0.05, error=None):
     """
     Compute PSF-to-total (aperture) correction from high-SNR, isolated
     stars only.
@@ -830,12 +847,15 @@ def compute_aperture_correction(data, positions, psf_flux, fwhm, gain=None,
     bkg = ap_stats.median
     bkg_std = ap_stats.std
 
-    phot = aperture_photometry(data, ap_large)
+    phot = aperture_photometry(data, ap_large, error=error)
     flux_large = phot['aperture_sum'] - bkg * ap_large.area
 
     N_ap = ap_large.area
     N_ann = ann.area
-    var_bkg = (N_ap * bkg_std**2 + (N_ap**2 / N_ann) * bkg_std**2)
+    if error is not None:
+        var_bkg = np.asarray(phot['aperture_sum_err'])**2 + (N_ap**2 / N_ann) * bkg_std**2
+    else:
+        var_bkg = (N_ap * bkg_std**2 + (N_ap**2 / N_ann) * bkg_std**2)
     if redflat_systematic is not None and np.isfinite(redflat_systematic):
         var_bkg = var_bkg + N_ap * redflat_systematic**2
     with np.errstate(invalid='ignore', divide='ignore'):

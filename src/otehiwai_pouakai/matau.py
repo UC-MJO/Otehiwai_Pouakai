@@ -16,6 +16,8 @@ from glob import glob
 from pathlib import Path
 import logging
 
+from astropy.io import fits
+
 from . import config
 
 logger = logging.getLogger(__name__)
@@ -81,10 +83,36 @@ def rename_wcs(filename_or_result):
         new_path = old_path.with_name(new_name).with_suffix('.fits')
 
         old_path.rename(new_path)
+        _reattach_error(new_path)
         subprocess.run(['gzip', '-f', '--', str(new_path)], check=True)
 
     except Exception as e:
         logger.warning(f'{filename}: failed to rename/gzip solved WCS file: {e}')
+
+def _reattach_error(wcs_path):
+    """
+    Copy the ERR extension of the reduced frame onto its solved copy.
+
+    solve-field writes only the primary HDU to its `.new` file, so the
+    error image written at the reduction stage (red/<name>_reduced.fits.gz)
+    is added back here before the solved file is compressed.
+    """
+    red_path = (Path(wcs_path).parent.parent / 'red' /
+                (Path(wcs_path).stem.replace('_wcs', '_reduced') + '.fits.gz'))
+    if not red_path.exists():
+        logger.warning(f'{wcs_path}: reduced frame {red_path} not found; no ERR extension')
+        return
+    with fits.open(red_path, memmap=False) as red:
+        if 'ERR' not in red:
+            return
+        err = red['ERR'].copy()
+    with fits.open(wcs_path, mode='update', memmap=False) as hdul:
+        if 'ERR' in hdul:
+            return
+        hdul.append(err)
+        hdul[0].header['ERREXT'] = ('ERR', 'Extension holding the 1-sigma error image')
+        hdul.flush()
+
 
 def _file_creation(save_location):
     """

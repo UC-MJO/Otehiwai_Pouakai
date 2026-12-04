@@ -355,10 +355,11 @@ def _bc_master_flats(flat_list):
         header['MASTER'] = True
         header['JDSTART'] = time_jd
         header['SIGCLIP'] = True
+        header['NCOMBINE'] = (len(files), 'Frames combined into this master')
         header['BAND'] = band
 
         phdu = fits.PrimaryHDU(master, header)
-        ehdu = fits.ImageHDU(std)
+        ehdu = fits.ImageHDU(std, name='STD')
 
         hdul = fits.HDUList([phdu, ehdu])
 

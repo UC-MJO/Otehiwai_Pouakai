@@ -25,6 +25,7 @@ from .dark_masters import get_master_dark
 from .flat_masters import get_master_flat
 from .frame_quality import SepExtractionError
 from .psf_photometry import PSFGroupingError
+from .noise_model import detector_parameters, master_uncertainty, reduction_error, error_hdu
 
 logger = logging.getLogger(__name__)
 
@@ -133,6 +134,18 @@ def reduction_script(updated_sci_list, i, save_location,
         reduced_data = (sci_data - dark_data) / flat_data
     reduced_data[~np.isfinite(reduced_data)] = np.nan
 
+    # Per-pixel uncertainty, written as the ERR extension (noise_model).
+    error_data = None
+    detector = detector_parameters(sci_header, readout)
+    if detector is None:
+        logger.warning(f'{i} {sci_file}: no gain/read noise for readout {readout!r}; no ERR extension')
+    else:
+        gain, rn_adu, noise_source = detector
+        dark_err = master_uncertainty(dark_fname, rn_adu=rn_adu)
+        flat_err = master_uncertainty(flat_fname)
+        error_data = reduction_error(sci_data, dark_data, flat_data, gain, rn_adu,
+                                     dark_err=dark_err, flat_err=flat_err)
+
     bkg_status = 'SUCCESS'
     bkg_rms_median = np.nan
     residual_flatness = np.nan
@@ -168,6 +181,12 @@ def reduction_script(updated_sci_list, i, save_location,
         reduced_data -= median
 
     sci_header['DATERED'] = Time.now().isot
+    sci_header['BUNIT'] = ('adu', 'Pixel units')
+    if error_data is not None:
+        sci_header['GAIN'] = (gain, 'Detector gain (e-/ADU)')
+        sci_header['RDNOISE'] = (rn_adu * gain, 'Read noise (e-)')
+        sci_header['NOISESRC'] = (noise_source[:68], 'Origin of GAIN/RDNOISE')
+        sci_header['ERREXT'] = ('ERR', 'Extension holding the 1-sigma error image')
     sci_header['REDUCED'] = (True, 'Data reduced')
     sci_header['REDSTAT'] = ('SUCCESS', 'Photometric reduction status')
     sci_header['REDPIPE'] = ('reduction_script', 'Reduction pipeline script')
@@ -188,6 +207,8 @@ def reduction_script(updated_sci_list, i, save_location,
 
     phdu = fits.PrimaryHDU(data=reduced_data, header=sci_header)
     hdul = fits.HDUList([phdu])
+    if error_data is not None:
+        hdul.append(error_hdu(error_data))
 
     config.ensure_output_dir(save_name.parent, 'reduction output')
     try:
@@ -517,8 +538,11 @@ def calibrating_internal(filename, save_location, skip_known_failures=True,
         header['CALSTAT'] = ('SUCCESS', 'Photometric calibration status')
         header['CALPIPE'] = ('cal_photom', 'Calibration pipeline script')
 
-        hdu = fits.PrimaryHDU(data=data, header=header)
-        hdu.writeto(cal_new_path, overwrite=True)
+        hdul = fits.HDUList([fits.PrimaryHDU(data=data, header=header)])
+        error = getattr(cally, 'error', None)
+        if error is not None:
+            hdul.append(error_hdu(error))
+        hdul.writeto(cal_new_path, overwrite=True)
         subprocess.run(['gzip', '-f', '--', str(cal_new_path)], check=True)
         clear_failure(save_location, _STAGE_CALIBRATION, filename)
         _manifest.record_stage(save_location, _STAGE_CALIBRATION, 'success',

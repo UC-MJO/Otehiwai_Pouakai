@@ -69,6 +69,7 @@ from .gaia_query import get_gaia_region, gaia_cone
 from .psf_photometry import (build_epsf, build_epsf_adaptive, photometry, do_aperture_photometry,
                              compute_aperture_correction, inflate_psf_errors,
                              mag_error, local_flux_contamination, PSFGroupingError)
+from .noise_model import read_error
 from .frame_quality import sep_extract_sources, assess_frame_quality, mask_crowded_regions
 from .provenance import build_provenance_dict
 
@@ -189,10 +190,15 @@ class cal_photom():
                  psf_error_inflation_max_scale=8.0,
                  epsf_sampling_candidates=(3, 2),
                  assess_spatial_variation=True,
-                 pixel_scale_arcsec=0.72):
+                 pixel_scale_arcsec=0.72, error=None):
         '''
         Parameters
         ----------
+        error : 2D ndarray or None
+            1-sigma uncertainty per pixel matching `data`. Read from the
+            ERR extension when `file` is given. Weights the PSF fits,
+            sets the aperture flux errors, follows the ZP=25 recast and
+            is written as the ERR extension of the calibrated frame.
         rescale : bool
             If True (default), fit a smooth zeropoint surface and
             rescale `self.data` onto a uniform photometric scale of
@@ -308,6 +314,7 @@ class cal_photom():
         self.header = header
         self.mask = mask
         self.hdu = None
+        self.error = error
         self.band = None
         self.image_floor = floor
         self.radius_override = radius_override
@@ -403,7 +410,7 @@ class cal_photom():
 
             _, _, snr, _ = do_aperture_photometry(
                 self.data, self.positions, fwhm=self.measured_fwhm_px,
-                redflat_systematic=self.redflat_systematic,
+                redflat_systematic=self.redflat_systematic, error=self.error,
             )
 
             self.create_saturation_mask()
@@ -467,6 +474,7 @@ class cal_photom():
                 progress_bar=False, max_iter=30, tol=1e-4, size=11,
                 min_separation=resolved_min_separation, fwhm=self.measured_fwhm_px,
                 max_group_size=self.max_group_size, use_grouping=self.use_grouping,
+                error=self.error,
             )
             result_table = result_table.to_pandas()
 
@@ -483,7 +491,7 @@ class cal_photom():
 
             flux_ap, err_ap, snr_ap, bkg_term_psf = do_aperture_photometry(
                 self.data, psf_positions, fwhm=self.measured_fwhm_px,
-                redflat_systematic=self.redflat_systematic,
+                redflat_systematic=self.redflat_systematic, error=self.error,
             )
 
             result_table['flux_err'] = np.sqrt(
@@ -502,6 +510,7 @@ class cal_photom():
             corr, corr_err = compute_aperture_correction(
                 self.data, psf_positions, result_table['flux_fit'].values,
                 fwhm=self.measured_fwhm_px, redflat_systematic=self.redflat_systematic,
+                error=self.error,
             )
             if np.isfinite(corr) and corr > 0:
                 result_table['flux_fit_corr'] = result_table['flux_fit'] * corr
@@ -688,9 +697,12 @@ class cal_photom():
 
     def _load_image(self):
         if self.file is not None:
-            self.hdu = fits.open(self.file)[0]
+            hdul = fits.open(self.file)
+            self.hdu = hdul[0]
             self.header = self.hdu.header
             self.data = self.hdu.data
+            if self.error is None:
+                self.error = read_error(hdul)
             self.wcs = WCS(self.header)
             self._get_filter()
         else:
@@ -1354,10 +1366,13 @@ class cal_photom():
         else:
             floor_val = np.nanmedian(self.data)
 
-        new_image = ((self.data - floor_val) * 10 ** ((self.zp_surface - newzp) / -2.5)) + floor_val
+        scale = 10 ** ((self.zp_surface - newzp) / -2.5)
+        new_image = ((self.data - floor_val) * scale) + floor_val
         new_image = new_image + set_background
 
         self.data = new_image
+        if self.error is not None:
+            self.error = self.error * scale
         self.set_background_value = set_background
         self.recast_newzp = newzp
 
