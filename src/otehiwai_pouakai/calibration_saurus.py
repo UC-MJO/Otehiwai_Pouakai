@@ -179,7 +179,7 @@ class cal_photom():
                  header=None, ax=None, threshold=10.0, run=True,
                  cal_model='ckmodel', rescale=True,
                  plot=True, floor=None, radius_override=None, use_catalogue=True,
-                 band_override=None, zp_floor=0.02,
+                 band_override=None,
                  isolation_radius_px=21.0, match_tol_px=2.5,
                  max_contamination_frac=0.05,
                  max_calibration_stars=150,
@@ -212,9 +212,6 @@ class cal_photom():
             skip the recast and keep `self.data` at its native
             instrumental scale (the zeropoint surface diagnostics below
             still run, just without being applied to the image).
-        zp_floor : float
-            Irreducible systematic floor (mag) added in quadrature to the
-            formal zeropoint uncertainty.
         isolation_radius_px : float
             Max search radius (px) for the flux-contamination estimate
             (see `matching_sources`) -- NOT a hard exclusion radius
@@ -315,7 +312,6 @@ class cal_photom():
         self.zps = None
         self.phot_table = None
         self.rescale = rescale
-        self.zp_floor = zp_floor
         self.isolation_radius_px = isolation_radius_px
         self.match_tol_px = match_tol_px
         self.max_contamination_frac = max_contamination_frac
@@ -593,7 +589,7 @@ class cal_photom():
 
             self._load_sauron()
             self.predict_mags()
-            self.estimate_zeropoint(mag_limit=19.0, sigma=3.0, maxiters=5, zp_floor=self.zp_floor)
+            self.estimate_zeropoint(mag_limit=19.0, sigma=3.0, maxiters=5)
 
             if self.zeropoint_results is not None:
                 self.magnitude_limit(snr_lim=threshold)
@@ -1369,7 +1365,7 @@ class cal_photom():
     # Zeropoint estimation (weighted)
     # ------------------------------------------------------------------
 
-    def estimate_zeropoint(self, mag_limit=19.0, sigma=3.0, maxiters=5, zp_floor=0.02):
+    def estimate_zeropoint(self, mag_limit=19.0, sigma=3.0, maxiters=5):
         """
         Robust, inverse-variance-weighted photometric zeropoint estimation.
 
@@ -1382,9 +1378,15 @@ class cal_photom():
         over unweighted, since it stops faint/noisy stars contributing
         equally to bright/precise ones.
 
+        zp_err is the standard error of the weighted mean over the
+        clipped stars, sqrt(1 / sum w_i), multiplied by the square root of
+        the reduced chi-square of the residuals when that exceeds 1 (the
+        stars scatter more than their errors allow, e.g. catalogue or
+        colour-term errors). No floor is added.
+
         Returns
         -------
-        results : dict with zp_median, zp_sigma, zp_err, N_eff, zp_floor.
+        results : dict with zp_median, zp_sigma, zp_err, zp_chi2nu, N_eff.
         (Field name `zp_median` is kept for backward compatibility even
         though the estimator is now weighted-mean-based, not a simple
         median; downstream code/headers referencing `zp_median` need no
@@ -1419,7 +1421,7 @@ class cal_photom():
             self.zeropoint_results = None
             return
 
-        zp, zp_sigma, n_eff, keep_mask = self._weighted_clipped_zeropoint(
+        zp, zp_sigma, n_eff, keep_mask, zp_err, chi2nu = self._weighted_clipped_zeropoint(
             zps_og[good], zp_errs_og[good], sigma=sigma, maxiters=maxiters,
         )
 
@@ -1428,11 +1430,9 @@ class cal_photom():
             self.zeropoint_results = None
             return
 
-        zp_err = np.sqrt((zp_sigma / np.sqrt(n_eff)) ** 2 + zp_floor ** 2)
-
         results = {
             "zp_median": zp, "zp_sigma": zp_sigma, "zp_err": zp_err,
-            "N_eff": n_eff, "zp_floor": zp_floor,
+            "zp_chi2nu": chi2nu, "N_eff": n_eff,
         }
         self.zeropoint_results = results
 
@@ -1453,6 +1453,12 @@ class cal_photom():
         the residual (using mad_std for the clip threshold, robust to the
         outliers being clipped). Falls back to equal weighting if all
         errors are degenerate.
+
+        Returns (zp, zp_sigma, n, mask, zp_err, chi2nu): the weighted mean,
+        the robust scatter of the kept residuals, the number kept, the
+        input finiteness mask, the standard error of the weighted mean
+        (scaled by sqrt(chi2nu) when chi2nu > 1) and the reduced
+        chi-square of the kept residuals.
         """
         zps = np.asarray(zps, dtype=float)
         zp_errs = np.asarray(zp_errs, dtype=float)
@@ -1462,7 +1468,7 @@ class cal_photom():
         zp_errs = zp_errs[mask]
 
         if zps.size == 0:
-            return np.nan, np.nan, 0, mask
+            return np.nan, np.nan, 0, mask, np.nan, np.nan
 
         weights = 1.0 / zp_errs ** 2
 
@@ -1483,8 +1489,14 @@ class cal_photom():
             zp_errs = zp_errs[keep]
             weights = 1.0 / zp_errs ** 2
 
+        zp = np.sum(weights * zps) / np.sum(weights)
         resid = zps - zp
         zp_sigma = mad_std(resid) if resid.size > 1 else 0.0
         n_eff = zps.size
 
-        return zp, zp_sigma, n_eff, mask
+        zp_err = np.sqrt(1.0 / np.sum(weights))
+        chi2nu = np.sum(weights * resid ** 2) / (n_eff - 1) if n_eff > 1 else np.nan
+        if np.isfinite(chi2nu) and chi2nu > 1:
+            zp_err = zp_err * np.sqrt(chi2nu)
+
+        return zp, zp_sigma, n_eff, mask, zp_err, chi2nu

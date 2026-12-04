@@ -419,7 +419,7 @@ def report_full_calibration_verbose(filepath, match_tol_px=2.5, isolation_radius
               'field\'s declination/region has real PS1 or Skymapper coverage -- see cal_sys')
         print(f'    selection: {cally.cal_sys!r} was used (skymapper if dec<-25 else ps1).')
 
-    cally.estimate_zeropoint(mag_limit=19.0, sigma=3.0, maxiters=5, zp_floor=cally.zp_floor)
+    cally.estimate_zeropoint(mag_limit=19.0, sigma=3.0, maxiters=5)
     if cally.zeropoint_results is None:
         print('  STOP: estimate_zeropoint() produced no result -- see "Too few calibration '
               'stars after magnitude cut/clipping" (this is the mag_limit=19.0 cut combined '

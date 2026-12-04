@@ -82,7 +82,7 @@ def get_pipeline_version():
 def build_provenance_dict(dark_filename=None, flat_filename=None,
                            sauron_state_filename=None,
                            match_tol_px=None, isolation_radius_px=None,
-                           zp_floor=None, extra=None):
+                           extra=None):
     """
     Build a flat dict of FITS-header-ready (key, (value, comment)) pairs
     describing exactly what was used to process a frame.
@@ -96,7 +96,7 @@ def build_provenance_dict(dark_filename=None, flat_filename=None,
     ----------
     dark_filename, flat_filename, sauron_state_filename : str or None
         Exact calibration input files used for this frame.
-    match_tol_px, isolation_radius_px, zp_floor : float or None
+    match_tol_px, isolation_radius_px : float or None
         Key calibration parameters used for this frame's processing.
     extra : dict or None
         Any additional {key: (value, comment)} pairs to merge in (e.g.
@@ -122,8 +122,6 @@ def build_provenance_dict(dark_filename=None, flat_filename=None,
         d['PRMMTOL'] = (float(match_tol_px), 'match_tol_px parameter used')
     if isolation_radius_px is not None:
         d['PRMISOR'] = (float(isolation_radius_px), 'isolation_radius_px parameter used')
-    if zp_floor is not None:
-        d['PRMZPFL'] = (float(zp_floor), 'zp_floor parameter used')
 
     if extra:
         d.update(extra)

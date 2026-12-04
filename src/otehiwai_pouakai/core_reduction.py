@@ -449,7 +449,8 @@ def calibrating_internal(filename, save_location, skip_known_failures=True,
 
         _safe_header_set(header, 'ZP', zp_value, 'Photometric zeropoint')
         _safe_header_set(header, 'ZP_ERR', cally.zeropoint_results['zp_err'], 'Zeropoint uncertainty')
-        _safe_header_set(header, 'ZP_FLOOR', cally.zeropoint_results['zp_floor'], 'Zeropoint floor')
+        _safe_header_set(header, 'ZP_CHI2', cally.zeropoint_results['zp_chi2nu'],
+                          'Reduced chi-square of calibration-star zeropoints')
         _safe_header_set(header, 'ZP_NEFF', cally.zeropoint_results['N_eff'], 'Calibration stars used')
         _safe_header_set(header, 'MAGLIM3', cally.maglim3, '3-sigma magnitude limit')
         _safe_header_set(header, 'MAGLIM5', cally.maglim5, '5-sigma magnitude limit')
@@ -527,7 +528,6 @@ def calibrating_internal(filename, save_location, skip_known_failures=True,
         prov = build_provenance_dict(
             sauron_state_filename=getattr(cally, 'sauron_state_filename', None),
             match_tol_px=match_tol_px, isolation_radius_px=isolation_radius_px,
-            zp_floor=getattr(cally, 'zp_floor', None),
         )
         for key, (value, comment) in prov.items():
             _safe_header_set(header, key, value, comment)
