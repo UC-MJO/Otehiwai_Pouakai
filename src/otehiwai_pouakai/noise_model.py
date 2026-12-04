@@ -29,8 +29,10 @@ DETECTORS for the frame's readout mode.
 import logging
 
 import numpy as np
+import pandas as pd
 from astropy.io import fits
 
+from . import config
 from .dark_masters import normalize_readout
 
 logger = logging.getLogger(__name__)
@@ -79,6 +81,16 @@ def detector_parameters(header, readout=None):
     if entry is None:
         return None
     return entry['gain'], entry['rn_adu'], entry['source']
+
+
+def master_nimages(filename, catalogue):
+    """Number of frames in a master from its catalogue row, or None."""
+    try:
+        masters = pd.read_csv(config.catalogue_file(catalogue))
+        row = masters.loc[masters['filename'] == filename, 'nimages']
+        return int(row.iloc[0]) if len(row) else None
+    except Exception:
+        return None
 
 
 def master_uncertainty(filename, rn_adu=None, nimages=None):

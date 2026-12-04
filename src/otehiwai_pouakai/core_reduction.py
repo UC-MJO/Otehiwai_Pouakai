@@ -25,7 +25,7 @@ from .dark_masters import get_master_dark
 from .flat_masters import get_master_flat
 from .frame_quality import SepExtractionError
 from .psf_photometry import PSFGroupingError
-from .noise_model import detector_parameters, master_uncertainty, reduction_error, error_hdu
+from .noise_model import detector_parameters, master_nimages, master_uncertainty, reduction_error, error_hdu
 
 logger = logging.getLogger(__name__)
 
@@ -141,8 +141,10 @@ def reduction_script(updated_sci_list, i, save_location,
         logger.warning(f'{i} {sci_file}: no gain/read noise for readout {readout!r}; no ERR extension')
     else:
         gain, rn_adu, noise_source = detector
-        dark_err = master_uncertainty(dark_fname, rn_adu=rn_adu)
-        flat_err = master_uncertainty(flat_fname)
+        dark_err = master_uncertainty(dark_fname, rn_adu=rn_adu,
+                                      nimages=master_nimages(dark_fname, 'bc_master_dark_list.csv'))
+        flat_err = master_uncertainty(flat_fname,
+                                      nimages=master_nimages(flat_fname, 'bc_master_flat_list.csv'))
         error_data = reduction_error(sci_data, dark_data, flat_data, gain, rn_adu,
                                      dark_err=dark_err, flat_err=flat_err)
 
