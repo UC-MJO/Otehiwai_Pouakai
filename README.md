@@ -346,6 +346,27 @@ cadence.
 | `psf_error_inflation_max_scale` | `8.0` | Ceiling on the empirical inflation applied to PSF flux errors (formal PSF-fit covariance is typically optimistic) -- see `psf_photometry.inflate_psf_errors`. If errors are consistently hitting this ceiling, check `calibration_diagnostics.py --full` to see whether that particular field needs a different scale. |
 | `assess_spatial_variation` | `True` | Diagnostic-only check for spatially varying zeropoint bias across the frame -- does not modify the image or the zeropoint used; purely informational logging. |
 
+## Output files and the error image
+
+Every reduced (`red/*_reduced.fits.gz`), solved (`wcs/*_wcs.fits.gz`) and
+calibrated (`cal/*_cal.fits.gz`) frame is a FITS file with the image in
+the primary HDU and a second image extension named `ERR` holding the
+1-sigma uncertainty of every pixel in the same units (`BUNIT`). Read it
+with `fits.open(path)['ERR'].data`, or pass it as the `error` argument of
+photutils' aperture and PSF photometry.
+
+The uncertainty is computed at reduction from the gain and read noise of
+the frame's readout mode (`noise_model.py`: header `GAIN`/`RDNOISE` when
+present, otherwise the values measured for the B&C camera in
+`noise_model.DETECTORS`), the Poisson noise of the detected electrons, the
+uncertainty of the master dark and master flat (their per-pixel standard
+deviation over the stacked frames, divided by the square root of the
+number of frames, `NCOMBINE`) and the division by the flat. The gain and
+read noise used are written to the primary header as `GAIN` (e-/ADU) and
+`RDNOISE` (e-). The calibration stage weights the PSF fits with this map,
+takes the aperture flux errors from it, scales it with the ZP=25 recast
+and writes it with the calibrated frame.
+
 ## Running individual stages: red / wcs / cal only
 
 `mode` (Python) / `--mode` (CLI) controls how much of the chain runs:
