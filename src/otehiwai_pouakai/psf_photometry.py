@@ -807,8 +807,7 @@ def compute_aperture_correction(data, positions, psf_flux, fwhm, gain=None,
     star-to-star scatter rather than a clean single systematic factor),
     indicates something upstream is unreliable rather than a real
     "PSF misses the light" effect. Rather than applying an implausible
-    correction (which would then get compounded further by
-    inflate_psf_errors and can wipe out every star's SNR downstream),
+    correction (which would then propagate into every star's flux),
     this rejects it and signals failure to the caller exactly as the
     existing "too few high-SNR stars" case already does, so the caller's
     existing fallback (uncorrected PSF flux) kicks in.
@@ -909,115 +908,6 @@ def compute_aperture_correction(data, positions, psf_flux, fwhm, gain=None,
 
     return corr, corr_err
 
-
-def inflate_psf_errors(result_table, psf_flux_col='flux_fit_corr', psf_err_col='flux_err_corr',
-                       ap_flux_col='flux_ap', min_snr=10, max_scale=5.0,
-                       x_col='x_fit', y_col='y_fit', fwhm=None,
-                       max_contamination_frac=0.05):
-    """
-    Empirically inflate PSF flux uncertainties so that
-    (PSF - AP) / sigma has unit variance.
-
-    Parameters
-    ----------
-    result_table : pandas.DataFrame
-        Output table from PSF + aperture photometry. Modified in place
-        (psf_err_col is rescaled).
-    psf_flux_col : str
-        Column name for PSF flux (after aperture correction).
-    psf_err_col : str
-        Column name for PSF flux error.
-    ap_flux_col : str
-        Column name for aperture flux.
-    min_snr : float
-        Minimum PSF SNR for stars used in inflation estimate.
-    max_scale : float
-        Sanity ceiling on the empirical inflation factor. A genuine
-        underestimate of formal PSF-fit errors is typically modest (a
-        factor of a few at most); a MUCH larger empirical scale means
-        `psf_flux_col` and `ap_flux_col` disagree systematically for a
-        reason OTHER than underestimated noise -- e.g. an aperture
-        correction that itself was wrong (see
-        `compute_aperture_correction`'s own sanity bound) or unstable
-        group-PSF fits. Applying an unbounded scale in that situation
-        inflates every star's error so much that essentially nothing
-        survives a downstream SNR cut, turning a data-quality problem
-        into a total, silent loss of an otherwise-usable calibration set.
-        Capped at `max_scale` (with a warning) rather than applied in
-        full.
-    x_col, y_col : str
-        Column names for fitted position, used only for the isolation
-        gate below. Ignored (isolation gate skipped, previous behaviour)
-        if `fwhm` is None or either column is absent.
-    fwhm : float or None
-        This frame's measured PSF FWHM (pixels). If provided (along with
-        x_col/y_col), an isolation gate is applied -- see
-        `max_contamination_frac` -- for the same reason
-        `compute_aperture_correction` gained one: comparing PSF flux
-        against aperture flux for a star with a real, uncorrected-for
-        neighbour is comparing two DIFFERENT things (one includes the
-        neighbour's light leaking in, the other may or may not,
-        depending on aperture size), which inflates the apparent
-        "error" from a source that has nothing to do with the PSF fit's
-        actual precision. Leaving this None reproduces the previous
-        (contamination-blind) behaviour.
-    max_contamination_frac : float
-        A star is excluded from the inflation-estimate sample if
-        `local_flux_contamination` estimates more than this fraction of
-        its own flux comes from a neighbour. Only used if `fwhm` is
-        provided.
-
-    Returns
-    -------
-    scale : float
-        Multiplicative inflation factor applied to PSF errors (capped at
-        `max_scale`).
-    """
-    if psf_flux_col not in result_table or ap_flux_col not in result_table:
-        return 1.0
-
-    resid = result_table[psf_flux_col] - result_table[ap_flux_col]
-    err = result_table[psf_err_col]
-
-    with np.errstate(invalid='ignore', divide='ignore'):
-        snr = result_table[psf_flux_col] / err
-
-    good = (np.isfinite(resid) & np.isfinite(err) & (err > 0) & (snr > min_snr))
-
-    if fwhm is not None and x_col in result_table and y_col in result_table:
-        xy = result_table[[x_col, y_col]].values
-        flux_ref = result_table[psf_flux_col].values.astype(float)
-        finite_flux = np.isfinite(flux_ref) & (flux_ref > 0)
-        if finite_flux.any():
-            _, contam_frac = local_flux_contamination(
-                xy, flux_ref, xy, flux_ref, fwhm_px=fwhm,
-            )
-            isolated = np.isfinite(contam_frac) & (contam_frac < max_contamination_frac)
-            good = good & isolated
-
-    if np.nansum(good) < 10:
-        return 1.0
-
-    scale = np.nanstd(resid[good] / err[good])
-
-    if not np.isfinite(scale) or scale <= 0:
-        return 1.0
-
-    if scale > max_scale:
-        logger.warning(
-            f'inflate_psf_errors: empirical scale {scale:.2f} exceeds sanity ceiling '
-            f'{max_scale} (n={int(np.nansum(good))} high-SNR{" isolated" if fwhm is not None else ""} '
-            f'stars) -- this usually means {psf_flux_col} and {ap_flux_col} disagree '
-            f'systematically (e.g. a bad aperture correction, or unstable group-PSF fits) '
-            f'rather than genuinely underestimated formal errors. Capping at {max_scale} '
-            f'instead of applying the full factor, which would otherwise inflate every star\'s '
-            f'error enough to fail the downstream SNR cut.'
-        )
-        scale = max_scale
-
-    result_table.loc[:, psf_err_col] = result_table[psf_err_col] * scale
-
-    return scale
 
 
 def mag_error(f, f_error, zp_error):

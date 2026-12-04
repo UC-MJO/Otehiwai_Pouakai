@@ -64,7 +64,7 @@ from scipy.spatial import cKDTree
 from otehiwai_pouakai.frame_quality import sep_extract_sources, assess_frame_quality
 from otehiwai_pouakai.psf_photometry import (do_aperture_photometry, local_flux_contamination,
                              build_epsf, photometry, compute_aperture_correction,
-                             inflate_psf_errors, mag_error, PSFGroupingError)
+                             mag_error, PSFGroupingError)
 from otehiwai_pouakai.gaia_query import gaia_cone
 from otehiwai_pouakai.calibration_saurus import cal_photom
 
@@ -363,11 +363,6 @@ def report_full_calibration_verbose(filepath, match_tol_px=2.5, isolation_radius
         result_table['flux_fit_corr'] = result_table['flux_fit']
         result_table['flux_err_corr'] = result_table['flux_err']
         print('  WARNING: aperture correction failed -- using uncorrected PSF flux')
-
-    error_scale = inflate_psf_errors(result_table, psf_flux_col='flux_fit_corr',
-                                      psf_err_col='flux_err_corr', ap_flux_col='flux_ap', min_snr=10,
-                                      fwhm=fwhm_px, max_scale=8.0)
-    print(f'  PSF error inflation scale: {error_scale:.3f}')
 
     fwhm_px = cally.frame_quality.metrics.get('fwhm_px', 3.5)
     all_xy = result_table[['x_fit', 'y_fit']].values

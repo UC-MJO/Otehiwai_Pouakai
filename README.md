@@ -277,7 +277,6 @@ Pouakai(files, save_location, num_cores=1,
         group_min_separation_px=None, group_min_separation_fwhm_factor=2.0,
         max_group_size=25,
         use_grouping=True,
-        psf_error_inflation_max_scale=8.0,
         epsf_sampling_candidates=(3, 2),
         assess_spatial_variation=True, subtract_background=True)
 ```
@@ -343,7 +342,6 @@ cadence.
 | `group_min_separation_fwhm_factor` | `2.0` | Multiplier on the frame's measured FWHM used to derive `group_min_separation_px` when that's `None`. |
 | `max_group_size` | `25` | Hard ceiling on simultaneous PSF-fit group size, regardless of `group_min_separation_px` -- protects against pathologically large groups in dense fields. Ignored if `use_grouping=False`. |
 | `epsf_sampling_candidates` | `(3, 2)` | ePSF oversampling factors to try, most preferred first, falling back with a logged warning if a frame's star sample can't support the preferred value. |
-| `psf_error_inflation_max_scale` | `8.0` | Ceiling on the empirical inflation applied to PSF flux errors (formal PSF-fit covariance is typically optimistic) -- see `psf_photometry.inflate_psf_errors`. If errors are consistently hitting this ceiling, check `calibration_diagnostics.py --full` to see whether that particular field needs a different scale. |
 | `assess_spatial_variation` | `True` | Diagnostic-only check for spatially varying zeropoint bias across the frame -- does not modify the image or the zeropoint used; purely informational logging. |
 
 ## Output files and the error image

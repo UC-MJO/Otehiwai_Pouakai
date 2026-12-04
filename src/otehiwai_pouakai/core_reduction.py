@@ -256,7 +256,6 @@ def calibrating_internal(filename, save_location, skip_known_failures=True,
                           group_min_separation_px=None, group_min_separation_fwhm_factor=2.0,
                           max_group_size=25,
                           use_grouping=True,
-                          psf_error_inflation_max_scale=8.0,
                           epsf_sampling_candidates=(3, 2),
                           assess_spatial_variation=True,
                           _log_file=None, _log_level=logging.INFO,
@@ -366,7 +365,6 @@ def calibrating_internal(filename, save_location, skip_known_failures=True,
                             group_min_separation_fwhm_factor=group_min_separation_fwhm_factor,
                             max_group_size=max_group_size,
                             use_grouping=use_grouping,
-                            psf_error_inflation_max_scale=psf_error_inflation_max_scale,
                             epsf_sampling_candidates=epsf_sampling_candidates,
                             assess_spatial_variation=assess_spatial_variation)
 
@@ -459,8 +457,6 @@ def calibrating_internal(filename, save_location, skip_known_failures=True,
         ap_corr, ap_corr_err = getattr(cally, 'aperture_correction', (np.nan, np.nan))
         _safe_header_set(header, 'APCORR', ap_corr, 'PSF-to-aperture flux correction factor')
         _safe_header_set(header, 'APCORERR', ap_corr_err, 'Aperture correction scatter')
-        _safe_header_set(header, 'ERRSCALE', getattr(cally, 'psf_error_inflation_scale', np.nan),
-                          'Empirical PSF flux-error inflation factor')
         _safe_header_set(header, 'MEDCNTAM', getattr(cally, 'median_contam_frac', np.nan),
                           'Median estimated flux-contamination fraction (deblending)')
 

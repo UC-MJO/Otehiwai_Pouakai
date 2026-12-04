@@ -29,7 +29,7 @@ It does this by:
 The main entry point is the `cal_photom` class -- construct it with an
 image (via `file=` or `data=`/`wcs=`/`header=`) and it runs the full
 detect -> match -> PSF-fit -> calibrate pipeline. See its docstring for
-the available options (aperture-correction, PSF error inflation, crowding
+the available options (aperture-correction, crowding
 controls, whether to rescale the saved image, etc.).
 
 Note on narrowband filters: calibrimbore only has synthetic-photometry
@@ -67,7 +67,7 @@ from scipy.optimize import minimize
 
 from .gaia_query import get_gaia_region, gaia_cone
 from .psf_photometry import (build_epsf, build_epsf_adaptive, photometry, do_aperture_photometry,
-                             compute_aperture_correction, inflate_psf_errors,
+                             compute_aperture_correction,
                              mag_error, local_flux_contamination, PSFGroupingError)
 from .noise_model import read_error
 from .frame_quality import sep_extract_sources, assess_frame_quality, mask_crowded_regions
@@ -187,7 +187,6 @@ class cal_photom():
                  group_min_separation_fwhm_factor=2.0,
                  max_group_size=25,
                  use_grouping=True,
-                 psf_error_inflation_max_scale=8.0,
                  epsf_sampling_candidates=(3, 2),
                  assess_spatial_variation=True,
                  pixel_scale_arcsec=0.72, error=None):
@@ -296,17 +295,6 @@ class cal_photom():
             high-precision positions (large ptp -> use
             get_local_zeropoint(x, y) instead of the bare header ZP for
             those). Most frames should not need the latter.
-        psf_error_inflation_max_scale : float
-            Sanity ceiling passed to psf_photometry.inflate_psf_errors.
-            That function empirically inflates PSF flux errors to match
-            observed scatter against aperture photometry on high-SNR,
-            isolated stars, since the formal PSF-fit covariance is
-            typically optimistic. The default (8.0) is based on testing
-            across a dense, cluster-adjacent field and a sparse general
-            field; if your PSF errors are consistently getting capped at
-            this ceiling, that's worth checking against
-            calibration_diagnostics.py's `--full` trace, as it may mean
-            this field needs a different scale.
         '''
         self.file = file
         self.data = data
@@ -336,7 +324,6 @@ class cal_photom():
         self.group_min_separation_fwhm_factor = group_min_separation_fwhm_factor
         self.max_group_size = max_group_size
         self.use_grouping = use_grouping
-        self.psf_error_inflation_max_scale = psf_error_inflation_max_scale
         self.epsf_sampling_candidates = tuple(epsf_sampling_candidates)
         self.assess_spatial_variation = assess_spatial_variation
         self.zp_surface_ptp = np.nan
@@ -521,21 +508,6 @@ class cal_photom():
                 result_table['flux_err_corr'] = result_table['flux_err']
                 self.aperture_correction = (1.0, np.nan)
                 logger.warning('Aperture correction failed (non-finite/non-positive); using uncorrected PSF flux.')
-
-            # Empirically inflate PSF flux errors against the aperture
-            # measurement on high-SNR, ISOLATED stars. Formal PSF-fit
-            # covariance is typically optimistic, so zp_err would
-            # understate the real uncertainty without this step. The same
-            # isolation gate used for compute_aperture_correction above
-            # applies here too: comparing PSF vs aperture flux for a star
-            # with a real, uncorrected neighbour would measure neighbour
-            # contamination rather than the PSF fit's actual precision.
-            error_scale = inflate_psf_errors(
-                result_table, psf_flux_col='flux_fit_corr',
-                psf_err_col='flux_err_corr', ap_flux_col='flux_ap', min_snr=10,
-                fwhm=self.measured_fwhm_px, max_scale=self.psf_error_inflation_max_scale,
-            )
-            self.psf_error_inflation_scale = error_scale
 
             # ------------------------------------------------------------
             # Flux DEBLENDING: using the now fully-measured, aperture-

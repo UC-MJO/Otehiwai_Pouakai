@@ -155,7 +155,6 @@ class Pouakai:
                  group_min_separation_px=None, group_min_separation_fwhm_factor=2.0,
                  max_group_size=25,
                  use_grouping=True,
-                 psf_error_inflation_max_scale=8.0,
                  epsf_sampling_candidates=(3, 2),
                  assess_spatial_variation=True, subtract_background=True,
                  wcs_input_files=None, wcs_input_dir=None, wcs_input_glob=None,
@@ -244,7 +243,7 @@ class Pouakai:
             self._run_calibration(save_location, num_cores, match_tol_px, isolation_radius_px,
                                    max_contamination_frac, max_calibration_stars,
                                    group_min_separation_px, group_min_separation_fwhm_factor,
-                                   max_group_size, use_grouping, psf_error_inflation_max_scale,
+                                   max_group_size, use_grouping,
                                    epsf_sampling_candidates, assess_spatial_variation,
                                    input_files=cal_input_files, input_dir=cal_input_dir,
                                    input_glob=cal_input_glob)
@@ -336,8 +335,7 @@ class Pouakai:
                           max_contamination_frac=0.05, max_calibration_stars=150,
                           group_min_separation_px=None, group_min_separation_fwhm_factor=2.0,
                           max_group_size=25, use_grouping=True,
-                          psf_error_inflation_max_scale=8.0,
-                          epsf_sampling_candidates=(3, 2),
+                                   epsf_sampling_candidates=(3, 2),
                           assess_spatial_variation=True,
                           input_files=None, input_dir=None, input_glob=None):
         from joblib import Parallel, delayed
@@ -387,7 +385,6 @@ class Pouakai:
                 group_min_separation_fwhm_factor=group_min_separation_fwhm_factor,
                 max_group_size=max_group_size,
                 use_grouping=use_grouping,
-                psf_error_inflation_max_scale=psf_error_inflation_max_scale,
                 epsf_sampling_candidates=epsf_sampling_candidates,
                 assess_spatial_variation=assess_spatial_variation,
                 _log_file=log_file, _log_level=level, _console_level=console_level,
@@ -503,14 +500,6 @@ def build_arg_parser():
                          'calibration_diagnostics.py\'s grouping-stability sweep to compare '
                          'against simultaneous-group results for your data first.')
     p.set_defaults(use_grouping=True)
-    p.add_argument('--psf-error-inflation-max-scale', type=float, default=8.0,
-                    help="Sanity ceiling on psf_photometry.inflate_psf_errors's empirical "
-                         "PSF-vs-aperture error inflation factor (computed from high-SNR, "
-                         "isolated stars). Raised from an earlier default of 5.0 to 8.0 after "
-                         "two independently-tested fields both converged on an empirical scale "
-                         "around 7-7.7 even after isolation-gating -- see "
-                         "calibration_saurus.cal_photom's docstring for the reasoning. "
-                         "Validate against more of your own data before trusting this as final.")
     p.add_argument('--epsf-sampling', type=int, nargs='+', default=[3, 2],
                     help='ePSF oversampling candidates, most preferred first -- tries each in '
                          'order, falling back with a logged warning if a frame\'s star sample '
@@ -591,7 +580,6 @@ def main(argv=None):
             group_min_separation_fwhm_factor=args.group_min_separation_fwhm_factor,
             max_group_size=args.max_group_size,
             use_grouping=args.use_grouping,
-            psf_error_inflation_max_scale=args.psf_error_inflation_max_scale,
             wcs_input_dir=args.wcs_input_dir, wcs_input_glob=args.wcs_input_glob,
             cal_input_dir=args.cal_input_dir, cal_input_glob=args.cal_input_glob,
         )
