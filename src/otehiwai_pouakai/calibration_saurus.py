@@ -1328,7 +1328,7 @@ class cal_photom():
         c0, cx, cy = self.zp_plane_coeffs
         return c0 + cx * np.asarray(x) + cy * np.asarray(y)
 
-    def Fit_surface(self, mask=None, smoother=100, step=8):
+    def Fit_surface(self, mask=None, smoother=100, step=2):
         """Smooth zero-point surface from the per-star zero points: linear interpolation between stars (nearest
         outside their hull, flagged 128|4 in the bitmask), then a Gaussian of width `smoother` pixels. The surface is
         built on a grid every `step` pixels and interpolated bilinearly to every pixel; step=1 builds it per pixel."""
@@ -1369,12 +1369,13 @@ class cal_photom():
     def ZP_correction(self, sigma=2):
         """Correct the zeropoint for residual spatial (e.g. background/
         flat-field) variation, using the existing self.zps array."""
-        tmp, _ = self.Fit_surface(mask=None, smoother=200)
+        # The wide surface only clips outlier stars, so a coarser grid is enough (within 0.002 mag of per pixel).
+        tmp, _ = self.Fit_surface(mask=None, smoother=200, step=8)
         x_data = (self.calibration_df['x_fit'].values + 0.5).astype(int)
         y_data = (self.calibration_df['y_fit'].values + 0.5).astype(int)
         diff = (self.zps - tmp[y_data.astype(int), x_data.astype(int)])
         cut = ~sigma_clip(diff, sigma=sigma).mask
-        estimate, bitmask = self.Fit_surface(mask=cut, smoother=30)
+        estimate, bitmask = self.Fit_surface(mask=cut, smoother=30, step=2)
         self.zp_surface = estimate
         self.zp_surface_bitmask = bitmask
 
