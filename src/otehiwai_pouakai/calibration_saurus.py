@@ -1200,7 +1200,7 @@ class cal_photom():
         self.cat = tab
         # 'phot_g_mean_mag' is kept (not just x/y) specifically so
         # matching_sources() can compute the flux-contamination estimate.
-        keep_cols = ['x', 'y']
+        keep_cols = ['x', 'y', 'ra', 'dec']
         if 'phot_g_mean_mag' in tab.columns:
             keep_cols.append('phot_g_mean_mag')
         self.gaia_sources = tab[keep_cols]
