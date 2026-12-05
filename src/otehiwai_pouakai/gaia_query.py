@@ -173,7 +173,7 @@ def gaia_cone(ra, dec, radius_arcmin, magnitude_limit=21, max_retries=5,
               cache_dir=_DEFAULT_CACHE_DIR,
               max_concurrent_queries=_DEFAULT_MAX_CONCURRENT_QUERIES,
               semaphore_dir=_DEFAULT_SEMAPHORE_DIR,
-              try_mirrors=True, release='dr4'):
+              try_mirrors=True, release='dr4', field_round_deg=0.01):
     """
     Cone search against the live Gaia archive (TAP+, via astroquery.gaia),
     with cross-process concurrency limiting, exponential backoff with
@@ -221,6 +221,11 @@ def gaia_cone(ra, dec, radius_arcmin, magnitude_limit=21, max_retries=5,
         Directory for the concurrency limiter's lock files.
     release : str
         Gaia data release table, gaia<release>.gaia_source ('dr4').
+    field_round_deg : float or None
+        The cone is centred on (ra, dec) rounded to this step and its
+        radius widened to still cover the requested cone, so dithered
+        frames of one field share a single query and cache file. None
+        queries exactly the requested cone.
     try_mirrors : bool
         If True (default), after exhausting `max_retries` against the
         primary ESA archive, automatically try the ARI Heidelberg mirror
@@ -233,6 +238,13 @@ def gaia_cone(ra, dec, radius_arcmin, magnitude_limit=21, max_retries=5,
     if max_concurrent_queries is _DEFAULT_MAX_CONCURRENT_QUERIES:
         max_concurrent_queries = int(os.environ.get('POUAKAI_GAIA_MAX_CONCURRENT', '4'))
     semaphore_dir = os.path.expanduser(semaphore_dir)
+    if field_round_deg:
+        ra0, dec0 = float(ra), float(dec)
+        ra = round(ra0 / field_round_deg) * field_round_deg
+        dec = round(dec0 / field_round_deg) * field_round_deg
+        shift_arcmin = SkyCoord(ra0, dec0, unit='deg').separation(SkyCoord(ra, dec, unit='deg')).arcmin
+        max_shift_arcmin = field_round_deg * 60 * np.sqrt(2) / 2
+        radius_arcmin = np.ceil((float(radius_arcmin) + max(shift_arcmin, max_shift_arcmin)) * 10) / 10
     if cache_dir is not None:
         cache_dir = os.path.expanduser(cache_dir)
         os.makedirs(cache_dir, exist_ok=True)
