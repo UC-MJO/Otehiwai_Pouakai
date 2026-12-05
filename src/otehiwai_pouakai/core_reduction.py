@@ -228,6 +228,15 @@ def reduction_script(updated_sci_list, i, save_location,
     return None
 
 
+def _replace_wcs(header, wcs):
+    """Replace the celestial WCS and SIP keywords in `header` with those of `wcs`."""
+    import re
+    pat = re.compile(r'^(CTYPE|CRVAL|CRPIX|CDELT|CUNIT|CD\d_\d|PC\d_\d|A_|B_|AP_|BP_|LONPOLE|LATPOLE|WCSAXES|RADESYS|EQUINOX|MJDREF)')
+    for k in [k for k in header if pat.match(k)]:
+        header.remove(k, remove_all=True)
+    header.update(wcs.to_header(relax=True))
+
+
 def _safe_header_set(header, key, value, comment):
     """
     Set a FITS header keyword, omitting it entirely if `value` is a
@@ -397,6 +406,10 @@ def calibrating_internal(filename, save_location, skip_known_failures=True,
 
         with fits.open(filename) as hdul:
             header = hdul[0].header.copy()
+        if getattr(cally, 'wcs_refined', False):
+            _replace_wcs(header, cally.wcs)
+            _safe_header_set(header, 'WCSREF', True, 'WCS refitted to Gaia stars by cal_photom')
+            _safe_header_set(header, 'WCSRMS', cally.wcs_rms_px, 'WCS residual per axis (px)')
 
         # IMPORTANT: use cally.data, not a fresh re-read of `filename`.
         # cal_photom's __init__ may have RECAST the pixel data onto a

@@ -199,7 +199,7 @@ class cal_photom():
                  epsf_min_snr=None, epsf_min_stars=10, psf_model='epsf',
                  psf_widths=(0.5, 1.0, 2.0, 4.0), psf_degrees=(4, 4, 2, 0), psf_spatial_order=0,
                  psf_build_radius_fwhm=2.0, psf_fit_radius_fwhm=1.5, psf_fit_background=False,
-                 psf_position_prior=True, gaia_release='dr4',
+                 psf_position_prior=True, gaia_release='dr4', refine_wcs=True, wcs_sip_degree=3,
                  catalogue_cache_dir=sky_catalogue.CACHE_DIR):
         '''
         Parameters
@@ -224,6 +224,15 @@ class cal_photom():
             `psf_fit_radius_fwhm` FWHM, weighted by the error image. The
             ePSF options (epsf_size, psf_fit_shape, psf_localbkg_radii,
             spatial_psf_grid, psf_iterative) apply to 'epsf' only.
+        refine_wcs : bool
+            True (default) refits the frame's TAN-SIP WCS (SIP degree
+            `wcs_sip_degree`) to the detected stars matched to Gaia, with
+            4-sigma clipping, before calibration matching; the refined WCS
+            is used for everything after and written to the calibrated
+            file (WCSREF, WCSRMS). The solve-field SIP fit leaves cubic
+            residuals above 1 px on Octans frames.
+        wcs_sip_degree : int
+            See `refine_wcs`.
         gaia_release : str
             Gaia data release for the source catalogue ('dr4'); positions
             are moved from each source's ref_epoch to the frame time.
@@ -418,6 +427,10 @@ class cal_photom():
         self.psf_fit_background = bool(psf_fit_background)
         self.psf_position_prior = bool(psf_position_prior)
         self.gaia_release = gaia_release
+        self.refine_wcs = bool(refine_wcs)
+        self.wcs_sip_degree = int(wcs_sip_degree)
+        self.wcs_refined = False
+        self.wcs_rms_px = None
         self.wcs_sigma_px = None
         self.analytic_psf = None
         self.epsf_min_stars = int(epsf_min_stars)
@@ -518,6 +531,8 @@ class cal_photom():
             self.sources['ref_id'] = np.arange(len(self.sources))
 
             self.catalogue_sources()
+            if self.refine_wcs:
+                self._refine_wcs()
             self.matching_sources(max_contamination_frac=self.max_contamination_frac,
                                    max_calibration_stars=self.max_calibration_stars)
 
@@ -859,6 +874,46 @@ class cal_photom():
 
         self.positions = positions
         self.sources = sources
+
+    def _refine_wcs(self, clip=4.0, n_iter=3, min_stars=30):
+        """Refit the TAN-SIP WCS to the detected stars matched to Gaia (positions at the frame epoch), clipping
+        stars more than `clip` robust sigma from the fit, then recompute the Gaia pixel positions. Keeps the solve-field
+        WCS if fewer than `min_stars` match. Sets wcs_refined and wcs_rms_px (robust residual per axis, pooled)."""
+        from astropy.wcs.utils import fit_wcs_from_points
+        sx, sy = np.asarray(self.sources['x'], float), np.asarray(self.sources['y'], float)
+        ra, dec = self.gaia_sources['ra'].to_numpy(), self.gaia_sources['dec'].to_numpy()
+        gx, gy = self.gaia_sources['x'].to_numpy(), self.gaia_sources['y'].to_numpy()
+        w = None
+        # First match generously around the solve-field WCS, then rematch at the normal tolerance with the refit.
+        for tol in (2 * self.match_tol_px, self.match_tol_px):
+            dist, idx = cKDTree(np.column_stack((sx, sy))).query(np.column_stack((gx, gy)), distance_upper_bound=tol)
+            ok = idx < len(sx)
+            gi, si = np.where(ok)[0], idx[ok]
+            order = np.argsort(dist[ok])
+            gi, si = gi[order], si[order]
+            _, first = np.unique(si, return_index=True)
+            gi, si = gi[first], si[first]
+            if len(gi) < min_stars:
+                logger.info(f'WCS refinement stopped: {len(gi)} Gaia matches within {tol:.1f} px (< {min_stars})')
+                break
+            world = SkyCoord(ra[gi] * u.deg, dec[gi] * u.deg)
+            use = np.ones(len(gi), bool)
+            for _ in range(n_iter):
+                w = fit_wcs_from_points((sx[si][use], sy[si][use]), world[use], proj_point='center',
+                                        projection='TAN', sip_degree=self.wcs_sip_degree)
+                px, py = w.all_world2pix(ra[gi], dec[gi], 0)
+                both = np.concatenate([use, use])
+                sig = 1.4826 * np.median(np.abs(np.concatenate([px - sx[si], py - sy[si]])[both]))
+                use = (np.abs(px - sx[si]) < clip * sig) & (np.abs(py - sy[si]) < clip * sig)
+            gx, gy = w.all_world2pix(ra, dec, 0)
+        if w is None:
+            return
+        self.wcs = w
+        self.wcs_refined = True
+        self.wcs_rms_px = float(sig)
+        self.gaia_sources['x'] = gx
+        self.gaia_sources['y'] = gy
+        logger.info(f'WCS refined on {use.sum()}/{len(gi)} Gaia stars: residual {sig:.3f} px per axis')
 
     def matching_sources(self, min_isolated_target=15,
                           max_contamination_frac=0.05,
