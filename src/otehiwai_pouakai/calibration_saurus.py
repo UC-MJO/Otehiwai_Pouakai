@@ -196,8 +196,8 @@ class cal_photom():
                  spatial_psf_grid=None, spatial_psf_min_stars=15, deblend=True,
                  cosmic_noise_from_error=True, aperture_radius_fwhm=np.sqrt(2),
                  linearity_limit=None, psf_iterative=False, catalogue_cache=True,
-                 epsf_min_snr=None, epsf_min_stars=10, psf_model='epsf',
-                 psf_widths=(0.5, 1.0, 2.0, 4.0), psf_degrees=(4, 4, 2, 0), psf_spatial_order=0,
+                 epsf_min_snr=None, epsf_min_stars=10, psf_model='gausspoly',
+                 psf_widths=(0.5, 1.0, 2.0, 4.0), psf_degrees=(4, 4, 2, 0), psf_spatial_order=1,
                  psf_build_radius_fwhm=2.0, psf_fit_radius_fwhm=1.5, psf_fit_background=False,
                  psf_position_prior=True, gaia_release='dr4', refine_wcs=True, wcs_sip_degree=3,
                  catalogue_cache_dir=sky_catalogue.CACHE_DIR):
@@ -213,8 +213,7 @@ class cal_photom():
             Annulus (pixels) for the per-star local background in the PSF
             fit; None uses the background-subtracted image as it is.
         psf_model : str
-            'epsf' (default): photutils ePSF on a pixel grid. 'gausspoly':
-            analytic_psf.GaussPolyPSF, Gaussians of widths `psf_widths` x
+            'gausspoly' (default): analytic_psf.GaussPolyPSF, Gaussians of widths `psf_widths` x
             sigma times 2-D polynomials of degrees `psf_degrees` (the
             HOTPANTS kernel basis), coefficients varying as a polynomial of
             order `psf_spatial_order` over the detector, built from the
@@ -223,7 +222,10 @@ class cal_photom():
             background if `psf_fit_background`) within
             `psf_fit_radius_fwhm` FWHM, weighted by the error image. The
             ePSF options (epsf_size, psf_fit_shape, psf_localbkg_radii,
-            spatial_psf_grid, psf_iterative) apply to 'epsf' only.
+            spatial_psf_grid, psf_iterative) apply to 'epsf' only. 'epsf':
+            photutils ePSF on a pixel grid; on Octans frames its flux scale
+            varies by 11 % between frames and its per-star scatter is
+            1.3-1.6x that of 'gausspoly' with psf_spatial_order=1.
         refine_wcs : bool
             True (default) refits the frame's TAN-SIP WCS (SIP degree
             `wcs_sip_degree`) to the detected stars matched to Gaia, with
