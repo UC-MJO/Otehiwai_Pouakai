@@ -111,10 +111,12 @@ def _stamp(data, error, xc, yc, radius, mask=None):
     return xx[ok].astype(float), yy[ok].astype(float), d[ok], e[ok]
 
 
-def fit_star(data, error, psf, xc, yc, flux0, radius, mask=None, background=False):
+def fit_star(data, error, psf, xc, yc, flux0, radius, mask=None, background=False, prior=None):
     """
-    Weighted least-squares fit of x, y, flux (and a constant background if `background`) of one star with `psf`.
-    Returns x, y, flux, flux_err (from the covariance of the weighted fit), reduced chi-square and pixel count.
+    Weighted least-squares fit of x, y, flux (and a constant background if `background`) of one star with `psf`,
+    starting at (xc, yc). `prior` = (x_p, y_p, sigma) adds a Gaussian prior of width sigma pixels on the position
+    about (x_p, y_p). Returns x, y, flux, flux_err (from the covariance of the weighted fit, prior included), reduced
+    chi-square of the pixels and pixel count.
     """
     pix = _stamp(data, error, xc, yc, radius, mask)
     if pix is None or not np.isfinite(flux0):
@@ -126,7 +128,10 @@ def fit_star(data, error, psf, xc, yc, flux0, radius, mask=None, background=Fals
         m = p[2] * (a @ psf.basis(xx - p[0], yy - p[1]))
         if background:
             m = m + p[3]
-        return (d - m) / e
+        r = (d - m) / e
+        if prior is not None:
+            r = np.concatenate([r, [(p[0] - prior[0]) / prior[2], (p[1] - prior[1]) / prior[2]]])
+        return r
 
     p0 = [xc, yc, flux0 if flux0 > 0 else np.sum(d)] + ([0.0] if background else [])
     try:
@@ -140,18 +145,28 @@ def fit_star(data, error, psf, xc, yc, flux0, radius, mask=None, background=Fals
     except np.linalg.LinAlgError:
         ferr = np.nan
     dof = max(len(d) - len(p0), 1)
-    return res.x[0], res.x[1], res.x[2], ferr, np.sum(res.fun**2) / dof, len(d)
+    return res.x[0], res.x[1], res.x[2], ferr, np.sum(res.fun[:len(d)]**2) / dof, len(d)
 
 
 def build_and_fit(data, error, psf_x, psf_y, psf_flux, x, y, flux0, fwhm, widths=(0.5, 1.0, 2.0, 4.0),
                   degrees=(4, 4, 2, 0), spatial_order=0, build_radius_fwhm=2.0, fit_radius_fwhm=1.5, n_iter=3,
-                  mask=None, background=False):
+                  mask=None, background=False, x_cat=None, y_cat=None, psf_x_cat=None, psf_y_cat=None,
+                  min_wcs_stars=5):
     """
     Build a GaussPolyPSF from the stars at (psf_x, psf_y) and fit every star at (x, y) with it.
 
     The model stars start at their given positions and fluxes (`psf_flux`, e.g. aperture fluxes); each of `n_iter`
-    passes refits the model and then those stars' positions and fluxes with it. Returns the model and a DataFrame
-    with x_init, y_init, x_fit, y_fit, flux_fit, flux_err, chi2nu and npix for every star in (x, y).
+    passes refits the model and then those stars' positions and fluxes with it.
+
+    With catalogue positions (x_cat, y_cat for every star, psf_x_cat, psf_y_cat for the model stars, e.g. Gaia
+    through the frame WCS), the position of each star is fitted with a Gaussian prior about its catalogue position
+    plus the median offset of the model stars from theirs (the model centre is defined only up to a shift); the prior
+    width is the WCS uncertainty, the robust scatter of the model stars' fitted positions about their catalogue
+    positions (both axes pooled). The offset and width are stored as psf.wcs_offset and psf.wcs_sigma (None without
+    catalogue positions or with fewer than `min_wcs_stars` model stars).
+
+    Returns the model and a DataFrame with x_init, y_init, x_fit, y_fit, flux_fit, flux_err, chi2nu and npix for
+    every star in (x, y).
     """
     sigma = fwhm / (2 * np.sqrt(2 * np.log(2)))
     psf = GaussPolyPSF(sigma, data.shape, widths=widths, degrees=degrees, spatial_order=spatial_order,
@@ -164,8 +179,24 @@ def build_and_fit(data, error, psf_x, psf_y, psf_flux, x, y, flux0, fwhm, widths
             fx, fy, ff = (np.array([f[i] for f in fits]) for i in range(3))
             ok = np.isfinite(fx) & np.isfinite(ff) & (ff > 0) & (np.hypot(fx - bx, fy - by) < 1.5)
             bx, by, bf = fx[ok], fy[ok], ff[ok]
-    fits = [fit_star(data, error, psf, *p, fit_radius_fwhm * fwhm, mask=mask, background=background)
-            for p in zip(x, y, flux0)]
+    psf.wcs_offset, psf.wcs_sigma = None, None
+    priors = [None] * len(x)
+    if x_cat is not None and psf_x_cat is not None:
+        fits = [fit_star(data, error, psf, *p, build_radius_fwhm * fwhm, mask=mask)
+                for p in zip(psf_x, psf_y, psf_flux)]
+        dx = np.array([f[0] for f in fits]) - np.asarray(psf_x_cat, float)
+        dy = np.array([f[1] for f in fits]) - np.asarray(psf_y_cat, float)
+        ok = np.isfinite(dx) & np.isfinite(dy)
+        if ok.sum() >= min_wcs_stars:
+            ox, oy = np.median(dx[ok]), np.median(dy[ok])
+            r = np.concatenate([dx[ok] - ox, dy[ok] - oy])
+            psf.wcs_offset = (float(ox), float(oy))
+            psf.wcs_sigma = float(1.4826 * np.median(np.abs(r)))
+            xp, yp = np.asarray(x_cat, float) + ox, np.asarray(y_cat, float) + oy
+            priors = [(a, b, psf.wcs_sigma) if np.isfinite(a) and np.isfinite(b) else None for a, b in zip(xp, yp)]
+            x, y = np.where(np.isfinite(xp), xp, x), np.where(np.isfinite(yp), yp, y)
+    fits = [fit_star(data, error, psf, xi, yi, fi, fit_radius_fwhm * fwhm, mask=mask, background=background, prior=pr)
+            for xi, yi, fi, pr in zip(x, y, flux0, priors)]
     out = pd.DataFrame(fits, columns=['x_fit', 'y_fit', 'flux_fit', 'flux_err', 'chi2nu', 'npix'])
     out.insert(0, 'y_init', np.asarray(y, float))
     out.insert(0, 'x_init', np.asarray(x, float))

@@ -199,6 +199,7 @@ class cal_photom():
                  epsf_min_snr=None, epsf_min_stars=10, psf_model='epsf',
                  psf_widths=(0.5, 1.0, 2.0, 4.0), psf_degrees=(4, 4, 2, 0), psf_spatial_order=0,
                  psf_build_radius_fwhm=2.0, psf_fit_radius_fwhm=1.5, psf_fit_background=False,
+                 psf_position_prior=True, gaia_release='dr4',
                  catalogue_cache_dir=sky_catalogue.CACHE_DIR):
         '''
         Parameters
@@ -223,6 +224,15 @@ class cal_photom():
             `psf_fit_radius_fwhm` FWHM, weighted by the error image. The
             ePSF options (epsf_size, psf_fit_shape, psf_localbkg_radii,
             spatial_psf_grid, psf_iterative) apply to 'epsf' only.
+        gaia_release : str
+            Gaia data release for the source catalogue ('dr4'); positions
+            are moved from each source's ref_epoch to the frame time.
+        psf_position_prior : bool
+            'gausspoly' only. True (default) fits each star's position with
+            a Gaussian prior about its Gaia position through the frame WCS,
+            of width the frame's WCS uncertainty (the robust scatter of the
+            bright model stars about their Gaia positions), so faint stars
+            cannot move onto noise peaks. False fits positions freely.
         epsf_min_snr : float or None
             Only matched stars with at least this aperture S/N build the
             ePSF (all are still fitted); if fewer than `epsf_min_stars`
@@ -406,6 +416,9 @@ class cal_photom():
         self.psf_build_radius_fwhm = float(psf_build_radius_fwhm)
         self.psf_fit_radius_fwhm = float(psf_fit_radius_fwhm)
         self.psf_fit_background = bool(psf_fit_background)
+        self.psf_position_prior = bool(psf_position_prior)
+        self.gaia_release = gaia_release
+        self.wcs_sigma_px = None
         self.analytic_psf = None
         self.epsf_min_stars = int(epsf_min_stars)
         self.catalogue_cache_dir = catalogue_cache_dir
@@ -1040,6 +1053,8 @@ class cal_photom():
 
         self.gaia_sources = gaia_clean
         self.sources = sources_clean
+        self.sources['x_cat'] = gaia_clean['x'].to_numpy()
+        self.sources['y_cat'] = gaia_clean['y'].to_numpy()
         self.positions = np.column_stack(
             (np.asarray(self.sources['x']), np.asarray(self.sources['y']))
         )
@@ -1076,10 +1091,10 @@ class cal_photom():
 
         ra0, dec0 = self.wcs.all_pix2world(self.data.shape[1] // 2, self.data.shape[0] // 2, 0)
 
-        cat = gaia_cone(ra0, dec0, radius_arcmin)
+        cat = gaia_cone(ra0, dec0, radius_arcmin, release=self.gaia_release)
         tab = deepcopy(cat)
 
-        gaia_epoch = Time(2016.0, format='jyear', scale='tt')
+        gaia_epoch = Time(tab['ref_epoch'].to_numpy(dtype=float), format='jyear', scale='tcb')
         image_time = Time(self.header['JD'], format='jd', scale='utc')
 
         # Missing pm -> pm=0 rather than dropping the star -- Gaia's
@@ -1090,7 +1105,7 @@ class cal_photom():
         # a NaN sky position, which the pixel-bounds filter below then
         # drops with no record of why. Treating missing pm as pm=0 is a
         # much smaller error than dropping the star: over the ~9-10yr
-        # baseline from the Gaia DR3 epoch to a typical observation,
+        # baseline from the Gaia epoch (DR4 2017.5) to a typical observation,
         # even a large 5 mas/yr proper motion is only ~0.05" of drift --
         # negligible next to match_tol_px (2.5px = ~1.8" at 0.72"/px).
         pmra = np.nan_to_num(tab['pmra'].values, nan=0.0)
@@ -1198,11 +1213,19 @@ class cal_photom():
         px, py = np.asarray(psf_stars['x'], float), np.asarray(psf_stars['y'], float)
         pf = do_aperture_photometry(self.data, np.column_stack((px, py)), fwhm=fwhm,
                                     redflat_systematic=self.redflat_systematic, error=self.error)[0]
+        cat = {}
+        if self.psf_position_prior and 'x_cat' in self.sources.colnames:
+            cat = dict(x_cat=np.asarray(self.sources['x_cat'], float), y_cat=np.asarray(self.sources['y_cat'], float),
+                       psf_x_cat=np.asarray(psf_stars['x_cat'], float), psf_y_cat=np.asarray(psf_stars['y_cat'], float))
         psf, out = analytic_psf.build_and_fit(
             self.data, err, px, py, pf, xs, ys, f_all, fwhm, widths=self.psf_widths, degrees=self.psf_degrees,
             spatial_order=self.psf_spatial_order, build_radius_fwhm=self.psf_build_radius_fwhm,
-            fit_radius_fwhm=self.psf_fit_radius_fwhm, background=self.psf_fit_background)
+            fit_radius_fwhm=self.psf_fit_radius_fwhm, background=self.psf_fit_background, **cat)
         self.analytic_psf = psf
+        self.wcs_sigma_px = psf.wcs_sigma
+        if psf.wcs_sigma is not None:
+            logger.info(f'PSF positions: Gaia prior of width {psf.wcs_sigma:.3f} px (WCS uncertainty), '
+                        f'model offset ({psf.wcs_offset[0]:.3f}, {psf.wcs_offset[1]:.3f}) px')
         ok = np.isfinite(out['x_fit']) & np.isfinite(out['y_fit']) & np.isfinite(out['flux_fit'])
         return out[ok].reset_index(drop=True)
 

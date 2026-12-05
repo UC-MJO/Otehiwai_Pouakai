@@ -139,7 +139,7 @@ def get_gaia_region(ra, dec, size=0.4, magnitude_limit=21):
     return result
 
 
-def _query_mirror(mirror_url, coord, radius_arcmin):
+def _query_mirror(mirror_url, coord, radius_arcmin, release='dr4'):
     """
     Run a single cone-search attempt against either the default GaiaClass
     (mirror_url=None) or an explicit alternate TAP server URL.
@@ -151,7 +151,8 @@ def _query_mirror(mirror_url, coord, radius_arcmin):
         from astroquery.gaia import Gaia
 
         Gaia.ROW_LIMIT = 1_000_000
-        job = Gaia.cone_search_async(coord, radius=u.Quantity(radius_arcmin, u.arcmin))
+        job = Gaia.cone_search_async(coord, radius=u.Quantity(radius_arcmin, u.arcmin),
+                                     table_name=f'gaia{release}.gaia_source')
         return job.get_results().to_pandas()
 
     from astroquery.utils.tap.core import TapPlus
@@ -160,7 +161,7 @@ def _query_mirror(mirror_url, coord, radius_arcmin):
     ra_deg, dec_deg = coord.ra.deg, coord.dec.deg
     radius_deg = (radius_arcmin * u.arcmin).to(u.deg).value
     query = (
-        "SELECT * FROM gaiadr3.gaia_source WHERE "
+        f"SELECT * FROM gaia{release}.gaia_source WHERE "
         f"1=CONTAINS(POINT('ICRS', ra, dec), CIRCLE('ICRS', {ra_deg}, {dec_deg}, {radius_deg}))"
     )
     job = tap.launch_job_async(query)
@@ -172,7 +173,7 @@ def gaia_cone(ra, dec, radius_arcmin, magnitude_limit=21, max_retries=5,
               cache_dir=_DEFAULT_CACHE_DIR,
               max_concurrent_queries=_DEFAULT_MAX_CONCURRENT_QUERIES,
               semaphore_dir=_DEFAULT_SEMAPHORE_DIR,
-              try_mirrors=True):
+              try_mirrors=True, release='dr4'):
     """
     Cone search against the live Gaia archive (TAP+, via astroquery.gaia),
     with cross-process concurrency limiting, exponential backoff with
@@ -218,6 +219,8 @@ def gaia_cone(ra, dec, radius_arcmin, magnitude_limit=21, max_retries=5,
         0/None to disable limiting entirely.
     semaphore_dir : str
         Directory for the concurrency limiter's lock files.
+    release : str
+        Gaia data release table, gaia<release>.gaia_source ('dr4').
     try_mirrors : bool
         If True (default), after exhausting `max_retries` against the
         primary ESA archive, automatically try the ARI Heidelberg mirror
@@ -234,7 +237,7 @@ def gaia_cone(ra, dec, radius_arcmin, magnitude_limit=21, max_retries=5,
         cache_dir = os.path.expanduser(cache_dir)
         os.makedirs(cache_dir, exist_ok=True)
         key = _cache_key(ra, dec, radius_arcmin, magnitude_limit)
-        cache_path = os.path.join(cache_dir, f'gaia_{key}.csv')
+        cache_path = os.path.join(cache_dir, f'gaia_{release}_{key}.csv')
         if os.path.exists(cache_path):
             try:
                 return pd.read_csv(cache_path)
@@ -257,9 +260,9 @@ def gaia_cone(ra, dec, radius_arcmin, magnitude_limit=21, max_retries=5,
             try:
                 if sem is not None:
                     with sem:
-                        gaia_sources = _query_mirror(mirror_url, coord, radius_arcmin)
+                        gaia_sources = _query_mirror(mirror_url, coord, radius_arcmin, release)
                 else:
-                    gaia_sources = _query_mirror(mirror_url, coord, radius_arcmin)
+                    gaia_sources = _query_mirror(mirror_url, coord, radius_arcmin, release)
 
                 gaia_sources = gaia_sources[gaia_sources['phot_g_mean_mag'] < magnitude_limit].reset_index(drop=True)
 
