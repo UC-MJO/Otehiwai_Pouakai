@@ -196,6 +196,7 @@ class cal_photom():
                  spatial_psf_grid=None, spatial_psf_min_stars=15, deblend=True,
                  cosmic_noise_from_error=True, aperture_radius_fwhm=np.sqrt(2),
                  linearity_limit=None, psf_iterative=False, catalogue_cache=True,
+                 epsf_min_snr=None, epsf_min_stars=10,
                  catalogue_cache_dir=sky_catalogue.CACHE_DIR):
         '''
         Parameters
@@ -208,6 +209,13 @@ class cal_photom():
         psf_localbkg_radii : (float, float) or None
             Annulus (pixels) for the per-star local background in the PSF
             fit; None uses the background-subtracted image as it is.
+        epsf_min_snr : float or None
+            Only matched stars with at least this aperture S/N build the
+            ePSF (all are still fitted); if fewer than `epsf_min_stars`
+            pass, the brightest `epsf_min_stars` are used. None builds it
+            from every matched star (S/N > 10).
+        epsf_min_stars : int
+            See `epsf_min_snr`.
         catalogue_cache : bool
             True (default) takes the catalogue magnitudes and the stellar-locus
             extinction from one catalogue cone per field, cached in
@@ -376,6 +384,8 @@ class cal_photom():
         self.psf_localbkg_radii = psf_localbkg_radii
         self.psf_iterative = bool(psf_iterative)
         self.catalogue_cache = bool(catalogue_cache)
+        self.epsf_min_snr = epsf_min_snr
+        self.epsf_min_stars = int(epsf_min_stars)
         self.catalogue_cache_dir = catalogue_cache_dir
         self.spatial_psf_grid = spatial_psf_grid
         self.spatial_psf_min_stars = spatial_psf_min_stars
@@ -467,6 +477,7 @@ class cal_photom():
 
             self.positions = self.positions[keep]
             self.sources = self.sources[keep]
+            self.sources['snr_ap'] = np.asarray(snr)[keep]
             # `ref_id` is the single identity that survives every later
             # filtering/matching/re-indexing step below.
             self.sources['ref_id'] = np.arange(len(self.sources))
@@ -481,8 +492,14 @@ class cal_photom():
                 self.calibration_df = None
                 return
 
+            epsf_stars = self.sources
+            if self.epsf_min_snr is not None:
+                order = np.argsort(-np.asarray(self.sources['snr_ap']))
+                n = max(int(np.sum(np.asarray(self.sources['snr_ap']) >= self.epsf_min_snr)), self.epsf_min_stars)
+                epsf_stars = self.sources[np.sort(order[:n])]
+            self.epsf_nstars = len(epsf_stars)
             epsf_data, epsf, epsf_quality = build_epsf_adaptive(
-                self.data, self.sources, sampling_candidates=self.epsf_sampling_candidates,
+                self.data, epsf_stars, sampling_candidates=self.epsf_sampling_candidates,
                 size=self.epsf_size,
             )
             self.epsf_quality = epsf_quality
@@ -521,7 +538,7 @@ class cal_photom():
             if self.spatial_psf_grid is not None:
                 nx, ny = self.spatial_psf_grid
                 psf_model, spatial = build_gridded_epsf(
-                    self.data, self.sources, self.data.shape,
+                    self.data, epsf_stars, self.data.shape,
                     oversampling=epsf_quality.metrics.get('oversampling_used', self.epsf_sampling_candidates[0]),
                     nx=nx, ny=ny, min_stars_per_node=self.spatial_psf_min_stars, size=self.epsf_size,
                 )
