@@ -199,7 +199,7 @@ class cal_photom():
                  epsf_min_snr=None, epsf_min_stars=10, psf_model='gausspoly',
                  psf_widths=(0.5, 1.0, 2.0, 4.0), psf_degrees=(4, 4, 2, 0), psf_spatial_order=1,
                  psf_build_radius_fwhm=2.0, psf_fit_radius_fwhm=1.5, psf_fit_background=False,
-                 psf_position_prior=True, gaia_release='dr4', refine_wcs=True, wcs_sip_degree=3,
+                 psf_position_prior=True, psf_local_bkg_fwhm=None, psf_weights='error', gaia_release='dr4', refine_wcs=True, wcs_sip_degree=3,
                  catalogue_cache_dir=sky_catalogue.CACHE_DIR):
         '''
         Parameters
@@ -226,6 +226,18 @@ class cal_photom():
             photutils ePSF on a pixel grid; on Octans frames its flux scale
             varies by 11 % between frames and its per-star scatter is
             1.3-1.6x that of 'gausspoly' with psf_spatial_order=1.
+        psf_local_bkg_fwhm : (float, float) or None
+            'gausspoly' only: annulus (inner, outer radius in FWHM) whose
+            sigma-clipped median is subtracted from each star as a fixed
+            local background before the fit, as the aperture photometry
+            does (4, 6 FWHM there). None relies on the image's global
+            background subtraction.
+        psf_weights : str
+            'gausspoly' only: 'error' (default) weights the fit by the
+            ERR image; 'model' by the annulus sky variance plus the
+            expected source variance (model flux / GAIN), so the weights
+            do not follow the noise in the data. 'model' needs
+            psf_local_bkg_fwhm and GAIN in the header.
         refine_wcs : bool
             True (default) refits the frame's TAN-SIP WCS (SIP degree
             `wcs_sip_degree`) to the detected stars matched to Gaia, with
@@ -428,6 +440,8 @@ class cal_photom():
         self.psf_fit_radius_fwhm = float(psf_fit_radius_fwhm)
         self.psf_fit_background = bool(psf_fit_background)
         self.psf_position_prior = bool(psf_position_prior)
+        self.psf_local_bkg_fwhm = None if psf_local_bkg_fwhm is None else tuple(psf_local_bkg_fwhm)
+        self.psf_weights = psf_weights
         self.gaia_release = gaia_release
         self.refine_wcs = bool(refine_wcs)
         self.wcs_sip_degree = int(wcs_sip_degree)
@@ -1277,7 +1291,9 @@ class cal_photom():
         psf, out = analytic_psf.build_and_fit(
             self.data, err, px, py, pf, xs, ys, f_all, fwhm, widths=self.psf_widths, degrees=self.psf_degrees,
             spatial_order=self.psf_spatial_order, build_radius_fwhm=self.psf_build_radius_fwhm,
-            fit_radius_fwhm=self.psf_fit_radius_fwhm, background=self.psf_fit_background, **cat)
+            fit_radius_fwhm=self.psf_fit_radius_fwhm, background=self.psf_fit_background,
+            local_bkg_fwhm=self.psf_local_bkg_fwhm, model_weights=self.psf_weights == 'model',
+            gain=self.header.get('GAIN'), **cat)
         self.analytic_psf = psf
         self.wcs_sigma_px = psf.wcs_sigma
         if psf.wcs_sigma is not None:

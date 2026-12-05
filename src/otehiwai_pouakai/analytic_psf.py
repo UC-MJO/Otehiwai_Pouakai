@@ -111,11 +111,37 @@ def _stamp(data, error, xc, yc, radius, mask=None):
     return xx[ok].astype(float), yy[ok].astype(float), d[ok], e[ok]
 
 
-def fit_star(data, error, psf, xc, yc, flux0, radius, mask=None, background=False, prior=None):
+def local_background(data, error, xc, yc, r_in, r_out, clip=3.0):
+    """Sigma-clipped median of the data in the annulus r_in-r_out pixels about (xc, yc), and the median error
+    squared there (the sky variance per pixel). NaN if the annulus leaves the image."""
+    ny, nx = data.shape
+    r = int(np.ceil(r_out))
+    x0, y0 = int(round(xc)), int(round(yc))
+    if x0 - r < 0 or y0 - r < 0 or x0 + r >= nx or y0 + r >= ny:
+        return np.nan, np.nan
+    yy, xx = np.mgrid[y0 - r:y0 + r + 1, x0 - r:x0 + r + 1]
+    rr = np.hypot(xx - xc, yy - yc)
+    ann = (rr >= r_in) & (rr <= r_out)
+    d, e = data[yy[ann], xx[ann]], error[yy[ann], xx[ann]]
+    ok = np.isfinite(d) & np.isfinite(e)
+    d, e = d[ok], e[ok]
+    for _ in range(5):
+        m, sd = np.median(d), 1.4826 * np.median(np.abs(d - np.median(d)))
+        keep = np.abs(d - m) < clip * sd
+        if keep.all():
+            break
+        d, e = d[keep], e[keep]
+    return float(np.median(d)), float(np.median(e)**2)
+
+
+def fit_star(data, error, psf, xc, yc, flux0, radius, mask=None, background=False, prior=None, bkg=0.0,
+             sky_var=None, gain=None):
     """
     Weighted least-squares fit of x, y, flux (and a constant background if `background`) of one star with `psf`,
     starting at (xc, yc). `prior` = (x_p, y_p, sigma) adds a Gaussian prior of width sigma pixels on the position
-    about (x_p, y_p). Returns x, y, flux, flux_err (from the covariance of the weighted fit, prior included), reduced
+    about (x_p, y_p). `bkg` is subtracted from the data first (a fixed local background). With `sky_var` and `gain`
+    the pixels are weighted by the expected variance, sky_var + flux0 * PSF / gain at the starting position, instead
+    of `error`, so the weights do not follow the noise in the data. Returns x, y, flux, flux_err (from the covariance of the weighted fit, prior included), reduced
     chi-square of the pixels and pixel count.
     """
     pix = _stamp(data, error, xc, yc, radius, mask)
@@ -123,6 +149,11 @@ def fit_star(data, error, psf, xc, yc, flux0, radius, mask=None, background=Fals
         return (np.nan,) * 6
     xx, yy, d, e = pix
     a = psf.coefficients(xc, yc)
+    if np.isfinite(bkg):
+        d = d - bkg
+    if sky_var is not None and gain is not None and np.isfinite(sky_var):
+        model0 = max(flux0, 0) * (a @ psf.basis(xx - xc, yy - yc))
+        e = np.sqrt(sky_var + np.maximum(model0, 0) / gain)
 
     def resid(p):
         m = p[2] * (a @ psf.basis(xx - p[0], yy - p[1]))
@@ -151,7 +182,7 @@ def fit_star(data, error, psf, xc, yc, flux0, radius, mask=None, background=Fals
 def build_and_fit(data, error, psf_x, psf_y, psf_flux, x, y, flux0, fwhm, widths=(0.5, 1.0, 2.0, 4.0),
                   degrees=(4, 4, 2, 0), spatial_order=0, build_radius_fwhm=2.0, fit_radius_fwhm=1.5, n_iter=3,
                   mask=None, background=False, x_cat=None, y_cat=None, psf_x_cat=None, psf_y_cat=None,
-                  min_wcs_stars=5):
+                  min_wcs_stars=5, local_bkg_fwhm=None, model_weights=False, gain=None):
     """
     Build a GaussPolyPSF from the stars at (psf_x, psf_y) and fit every star at (x, y) with it.
 
@@ -165,8 +196,12 @@ def build_and_fit(data, error, psf_x, psf_y, psf_flux, x, y, flux0, fwhm, widths
     positions (both axes pooled). The offset and width are stored as psf.wcs_offset and psf.wcs_sigma (None without
     catalogue positions or with fewer than `min_wcs_stars` model stars).
 
-    Returns the model and a DataFrame with x_init, y_init, x_fit, y_fit, flux_fit, flux_err, chi2nu and npix for
-    every star in (x, y).
+    `local_bkg_fwhm` = (inner, outer) subtracts each star's sigma-clipped annulus median (radii in FWHM) as a fixed
+    background before the fits; `model_weights` (needs `gain`, e-/ADU) weights the star fits by the annulus sky
+    variance plus the expected source variance instead of the error image.
+
+    Returns the model and a DataFrame with x_init, y_init, x_fit, y_fit, flux_fit, flux_err, chi2nu, npix and bkg
+    for every star in (x, y).
     """
     sigma = fwhm / (2 * np.sqrt(2 * np.log(2)))
     psf = GaussPolyPSF(sigma, data.shape, widths=widths, degrees=degrees, spatial_order=spatial_order,
@@ -195,9 +230,18 @@ def build_and_fit(data, error, psf_x, psf_y, psf_flux, x, y, flux0, fwhm, widths
             xp, yp = np.asarray(x_cat, float) + ox, np.asarray(y_cat, float) + oy
             priors = [(a, b, psf.wcs_sigma) if np.isfinite(a) and np.isfinite(b) else None for a, b in zip(xp, yp)]
             x, y = np.where(np.isfinite(xp), xp, x), np.where(np.isfinite(yp), yp, y)
-    fits = [fit_star(data, error, psf, xi, yi, fi, fit_radius_fwhm * fwhm, mask=mask, background=background, prior=pr)
-            for xi, yi, fi, pr in zip(x, y, flux0, priors)]
+    bk = np.zeros(len(x)); sv = [None] * len(x)
+    if local_bkg_fwhm is not None:
+        lb = [local_background(data, error, xi, yi, local_bkg_fwhm[0] * fwhm, local_bkg_fwhm[1] * fwhm) for xi, yi in zip(x, y)]
+        bk = np.array([b[0] for b in lb])
+        if model_weights:
+            sv = [b[1] for b in lb]
+    g = gain if model_weights else None
+    fits = [fit_star(data, error, psf, xi, yi, fi, fit_radius_fwhm * fwhm, mask=mask, background=background, prior=pr,
+                     bkg=bi if np.isfinite(bi) else 0.0, sky_var=si, gain=g)
+            for xi, yi, fi, pr, bi, si in zip(x, y, flux0, priors, bk, sv)]
     out = pd.DataFrame(fits, columns=['x_fit', 'y_fit', 'flux_fit', 'flux_err', 'chi2nu', 'npix'])
+    out['bkg'] = bk
     out.insert(0, 'y_init', np.asarray(y, float))
     out.insert(0, 'x_init', np.asarray(x, float))
     return psf, out
