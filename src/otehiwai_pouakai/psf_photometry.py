@@ -502,7 +502,7 @@ def photometry(data_bkg, epsf, positions, daofind, progress_bar=False,
                max_iter=30, tol=1e-4, size=15, min_separation=13, fwhm=3.2,
                auto_limit_group_size=True, max_group_size=25,
                min_separation_floor=2.0, backoff_attempts=4, use_grouping=True,
-               error=None):
+               error=None, localbkg_radii=(9, 13)):
     """
     Iterative PSF-based centroiding and photometry using
     IterativePSFPhotometry.
@@ -516,6 +516,11 @@ def photometry(data_bkg, epsf, positions, daofind, progress_bar=False,
         ERR extension written at reduction). When given, the fit is
         weighted by it and the returned flux_err follows from the pixel
         noise; otherwise the fit is unweighted as before.
+    localbkg_radii : (float, float) or None
+        Inner and outer radius (pixels) of the annulus in which a local
+        background is estimated (MMM) and subtracted for each star
+        before the fit. None fits on `data_bkg` as given, which is
+        already background subtracted.
     epsf : EPSFModel
         Normalized ePSF model.
     positions : array_like
@@ -602,7 +607,11 @@ def photometry(data_bkg, epsf, positions, daofind, progress_bar=False,
 
     nddata = NDData(data_bkg)
     fitter = LevMarLSQFitter()
-    bkg_estimator = LocalBackground(bkg_estimator=MMMBackground(), inner_radius=9, outer_radius=13)
+    if localbkg_radii is None:
+        bkg_estimator = None
+    else:
+        bkg_estimator = LocalBackground(bkg_estimator=MMMBackground(), inner_radius=localbkg_radii[0],
+                                        outer_radius=localbkg_radii[1])
 
     if not use_grouping:
         psf_photometry_obj = IterativePSFPhotometry(

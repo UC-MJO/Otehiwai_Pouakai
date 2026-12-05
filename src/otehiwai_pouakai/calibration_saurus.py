@@ -70,6 +70,7 @@ from .psf_photometry import (build_epsf, build_epsf_adaptive, photometry, do_ape
                              compute_aperture_correction,
                              mag_error, local_flux_contamination, PSFGroupingError)
 from .noise_model import read_error
+from .spatial_epsf import build_gridded_epsf
 from .frame_quality import sep_extract_sources, assess_frame_quality, mask_crowded_regions
 from .provenance import build_provenance_dict
 
@@ -189,10 +190,31 @@ class cal_photom():
                  use_grouping=True,
                  epsf_sampling_candidates=(3, 2),
                  assess_spatial_variation=True,
-                 pixel_scale_arcsec=0.72, error=None):
+                 pixel_scale_arcsec=0.72, error=None,
+                 epsf_size=11, psf_fit_shape=11, psf_localbkg_radii=(9, 13),
+                 spatial_psf_grid=None, spatial_psf_min_stars=15, deblend=True):
         '''
         Parameters
         ----------
+        epsf_size : int
+            Side (pixels) of the star cutouts the ePSF is built from, and
+            so of the ePSF footprint that defines the fitted flux.
+        psf_fit_shape : int
+            Side (pixels, odd) of the box of pixels used in each PSF fit.
+        psf_localbkg_radii : (float, float) or None
+            Annulus (pixels) for the per-star local background in the PSF
+            fit; None uses the background-subtracted image as it is.
+        spatial_psf_grid : (int, int) or None
+            (nx, ny) grid of ePSFs combined into a GriddedPSFModel, so the
+            PSF fitted to each star follows its position; None fits one
+            ePSF for the whole frame.
+        spatial_psf_min_stars : int
+            Calibration stars a grid node needs for its own ePSF; nodes
+            with fewer use the frame's global ePSF.
+        deblend : bool
+            Subtract the modelled flux of neighbours (local_flux_contamination
+            on this frame's measured fluxes) from each star before
+            computing magnitudes.
         error : 2D ndarray or None
             1-sigma uncertainty per pixel matching `data`. Read from the
             ERR extension when `file` is given. Weights the PSF fits,
@@ -321,6 +343,13 @@ class cal_photom():
         self.max_group_size = max_group_size
         self.use_grouping = use_grouping
         self.epsf_sampling_candidates = tuple(epsf_sampling_candidates)
+        self.epsf_size = int(epsf_size)
+        self.psf_fit_shape = int(psf_fit_shape)
+        self.psf_localbkg_radii = psf_localbkg_radii
+        self.spatial_psf_grid = spatial_psf_grid
+        self.spatial_psf_min_stars = spatial_psf_min_stars
+        self.deblend = deblend
+        self.spatial_psf_nodes = None
         self.assess_spatial_variation = assess_spatial_variation
         self.zp_surface_ptp = np.nan
         self.zp_surface_rms = np.nan
@@ -419,6 +448,7 @@ class cal_photom():
 
             epsf_data, epsf, epsf_quality = build_epsf_adaptive(
                 self.data, self.sources, sampling_candidates=self.epsf_sampling_candidates,
+                size=self.epsf_size,
             )
             self.epsf_quality = epsf_quality
 
@@ -452,12 +482,23 @@ class cal_photom():
             else:
                 resolved_min_separation = self.group_min_separation_px
 
+            psf_model = epsf
+            if self.spatial_psf_grid is not None:
+                nx, ny = self.spatial_psf_grid
+                psf_model, spatial = build_gridded_epsf(
+                    self.data, self.sources, self.data.shape,
+                    oversampling=epsf_quality.metrics.get('oversampling_used', self.epsf_sampling_candidates[0]),
+                    nx=nx, ny=ny, min_stars_per_node=self.spatial_psf_min_stars, size=self.epsf_size,
+                )
+                self.spatial_psf_nodes = sum(e is not None for e in spatial.node_epsf)
+                logger.info(f'Spatial PSF: {self.spatial_psf_nodes}/{nx * ny} grid nodes have their own ePSF')
+
             result_table = photometry(
-                self.data, epsf, matched_positions, self.daofind,
-                progress_bar=False, max_iter=30, tol=1e-4, size=11,
+                self.data, psf_model, matched_positions, self.daofind,
+                progress_bar=False, max_iter=30, tol=1e-4, size=self.psf_fit_shape,
                 min_separation=resolved_min_separation, fwhm=self.measured_fwhm_px,
                 max_group_size=self.max_group_size, use_grouping=self.use_grouping,
-                error=self.error,
+                error=self.error, localbkg_radii=self.psf_localbkg_radii,
             )
             result_table = result_table.to_pandas()
 
@@ -536,6 +577,8 @@ class cal_photom():
             result_table['contam_flux'] = contam_flux
             result_table['contam_frac'] = contam_frac
 
+            if not self.deblend:
+                contam_flux = np.zeros_like(contam_flux)
             deblended_flux = result_table['flux_fit_corr'].values - contam_flux
             # A correction that would drive flux non-positive means the
             # model has no reliable signal to recover -- fall back to the
@@ -1441,9 +1484,18 @@ class cal_photom():
     # ------------------------------------------------------------------
 
     def _clean_cosmics(self):
-        mask, clean = astroscrappy.detect_cosmics(
-            self.data, sigclip=4.5, sigfrac=0.3, objlim=5.0, cleantype='medmask'
-        )
+        # astroscrappy builds its noise model from the data, the gain and
+        # the read noise unless given the variance. The frame here is
+        # already sky subtracted, so with the ERR map its variance (ADU^2)
+        # and the gain are passed; otherwise its defaults apply.
+        kwargs = dict(sigclip=4.5, sigfrac=0.3, objlim=5.0, cleantype='medmask')
+        gain = self.header.get('GAIN') if self.header is not None else None
+        if self.error is not None and gain is not None:
+            kwargs.update(invar=np.ascontiguousarray(np.nan_to_num(self.error, nan=np.nanmax(self.error)) ** 2,
+                                                     dtype=np.float32),
+                          gain=float(gain))
+        mask, clean = astroscrappy.detect_cosmics(self.data, **kwargs)
+        self.cosmic_mask = mask
         self.data = clean
 
     @staticmethod

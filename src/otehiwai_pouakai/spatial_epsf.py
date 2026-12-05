@@ -48,6 +48,9 @@ honest options:
 import numpy as np
 import logging
 
+from astropy.nddata import NDData
+from photutils.psf import GriddedPSFModel
+
 from .psf_photometry import build_epsf_adaptive
 
 logger = logging.getLogger(__name__)
@@ -216,3 +219,31 @@ def build_spatial_epsf(data, stars_tbl, image_shape, nx=3, ny=3,
 
     return SpatialEPSF(node_x, node_y, node_epsf, node_epsf_data, node_quality,
                         global_epsf, global_epsf_data, global_quality, wcs=wcs)
+
+
+def build_gridded_epsf(data, stars_tbl, image_shape, oversampling, nx=3, ny=3,
+                       min_stars_per_node=15, size=11, **build_epsf_kwargs):
+    """
+    Spatially varying PSF model for photometry: the per-node ePSFs of
+    `build_spatial_epsf` combined into a photutils GriddedPSFModel, which
+    interpolates bilinearly between nodes so each star is fitted with the
+    PSF at its own position (one IterativePSFPhotometry call per frame).
+
+    Every node is built at the same `oversampling` (the factor chosen for
+    the frame's global ePSF) so the arrays share a grid; EPSFBuilder
+    centres each ePSF on its array, so the nodes are registered to the
+    same centre. Nodes with fewer than `min_stars_per_node` stars, or
+    whose build fails, take the global ePSF. Returns (model, SpatialEPSF).
+    """
+    spatial = build_spatial_epsf(data, stars_tbl, image_shape, nx=nx, ny=ny,
+                                 min_stars_per_node=min_stars_per_node,
+                                 sampling_candidates=(int(oversampling),), size=size,
+                                 **build_epsf_kwargs)
+    stack = []
+    for epsf in spatial.node_epsf:
+        model = epsf if epsf is not None else spatial.global_epsf
+        stack.append(np.asarray(model.data, dtype=float))
+    stack = np.array(stack)
+    meta = {'grid_xypos': [(float(x), float(y)) for x, y in zip(spatial.node_x, spatial.node_y)],
+            'oversampling': int(oversampling)}
+    return GriddedPSFModel(NDData(stack, meta=meta)), spatial
