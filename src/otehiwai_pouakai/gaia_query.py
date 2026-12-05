@@ -238,6 +238,7 @@ def gaia_cone(ra, dec, radius_arcmin, magnitude_limit=21, max_retries=5,
     if max_concurrent_queries is _DEFAULT_MAX_CONCURRENT_QUERIES:
         max_concurrent_queries = int(os.environ.get('POUAKAI_GAIA_MAX_CONCURRENT', '4'))
     semaphore_dir = os.path.expanduser(semaphore_dir)
+    cache_path = None
     if field_round_deg:
         ra0, dec0 = float(ra), float(dec)
         ra = round(ra0 / field_round_deg) * field_round_deg
@@ -272,15 +273,20 @@ def gaia_cone(ra, dec, radius_arcmin, magnitude_limit=21, max_retries=5,
             try:
                 if sem is not None:
                     with sem:
+                        # Another worker may have fetched this field while this one waited.
+                        if cache_path is not None and os.path.exists(cache_path):
+                            return pd.read_csv(cache_path)
                         gaia_sources = _query_mirror(mirror_url, coord, radius_arcmin, release)
                 else:
                     gaia_sources = _query_mirror(mirror_url, coord, radius_arcmin, release)
 
                 gaia_sources = gaia_sources[gaia_sources['phot_g_mean_mag'] < magnitude_limit].reset_index(drop=True)
 
-                if cache_dir is not None:
+                if cache_path is not None:
                     try:
-                        gaia_sources.to_csv(cache_path, index=False)
+                        tmp = f'{cache_path}.{os.getpid()}'
+                        gaia_sources.to_csv(tmp, index=False)
+                        os.replace(tmp, cache_path)
                     except Exception as e:
                         logger.warning(f'Failed to write Gaia cache file {cache_path} ({e})')
 
