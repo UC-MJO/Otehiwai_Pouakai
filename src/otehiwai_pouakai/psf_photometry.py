@@ -502,7 +502,7 @@ def photometry(data_bkg, epsf, positions, daofind, progress_bar=False,
                max_iter=30, tol=1e-4, size=15, min_separation=13, fwhm=3.2,
                auto_limit_group_size=True, max_group_size=25,
                min_separation_floor=2.0, backoff_attempts=4, use_grouping=True,
-               error=None, localbkg_radii=(9, 13)):
+               error=None, localbkg_radii=(9, 13), edge_margin=None):
     """
     Iterative PSF-based centroiding and photometry using
     IterativePSFPhotometry.
@@ -521,6 +521,12 @@ def photometry(data_bkg, epsf, positions, daofind, progress_bar=False,
         background is estimated (MMM) and subtracted for each star
         before the fit. None fits on `data_bkg` as given, which is
         already background subtracted.
+    edge_margin : int or None
+        Sources (initial positions and those the finder detects between
+        iterations) closer than this many pixels to the image edge are
+        not fitted. None uses size // 2 + 1, so every fit box lies inside
+        the image; photutils 1.13 with astropy 7 raises a ValueError in
+        the residual image when a model box ends exactly on the edge.
     epsf : EPSFModel
         Normalized ePSF model.
     positions : array_like
@@ -604,6 +610,14 @@ def photometry(data_bkg, epsf, positions, daofind, progress_bar=False,
         PSF photometry results.
     """
     positions = np.asarray(positions)
+    if edge_margin is None:
+        edge_margin = size // 2 + 1
+    ny, nx = np.shape(data_bkg)
+    if len(positions):
+        inside = ((positions[:, 0] >= edge_margin) & (positions[:, 0] <= nx - 1 - edge_margin) &
+                  (positions[:, 1] >= edge_margin) & (positions[:, 1] <= ny - 1 - edge_margin))
+        positions = positions[inside]
+    daofind = _EdgeFilteredFinder(daofind, edge_margin)
 
     nddata = NDData(data_bkg)
     fitter = LevMarLSQFitter()
@@ -670,6 +684,24 @@ def photometry(data_bkg, epsf, positions, daofind, progress_bar=False,
         f'at any reasonable separation; try use_grouping=False instead (fits every source '
         f'independently, no joint model, no recursion risk).'
     ) from last_exc
+
+
+class _EdgeFilteredFinder:
+    """Wrap a star finder so it drops sources within `margin` pixels of the image edge."""
+
+    def __init__(self, finder, margin):
+        self.finder = finder
+        self.margin = margin
+
+    def __call__(self, data, mask=None):
+        tbl = self.finder(data, mask=mask)
+        if tbl is None or len(tbl) == 0:
+            return tbl
+        ny, nx = np.shape(data)
+        x, y = np.asarray(tbl['xcentroid']), np.asarray(tbl['ycentroid'])
+        keep = ((x >= self.margin) & (x <= nx - 1 - self.margin) &
+                (y >= self.margin) & (y <= ny - 1 - self.margin))
+        return tbl[keep] if keep.any() else None
 
 
 def fwhm_compute(epsf):
