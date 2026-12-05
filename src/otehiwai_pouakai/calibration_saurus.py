@@ -66,6 +66,7 @@ from scipy.interpolate import griddata
 from scipy.optimize import minimize
 
 from .gaia_query import get_gaia_region, gaia_cone
+from . import sky_catalogue
 from .psf_photometry import (build_epsf, build_epsf_adaptive, photometry, do_aperture_photometry,
                              compute_aperture_correction,
                              mag_error, local_flux_contamination, PSFGroupingError)
@@ -194,7 +195,8 @@ class cal_photom():
                  epsf_size=11, psf_fit_shape=11, psf_localbkg_radii=(9, 13),
                  spatial_psf_grid=None, spatial_psf_min_stars=15, deblend=True,
                  cosmic_noise_from_error=True, aperture_radius_fwhm=np.sqrt(2),
-                 linearity_limit=None, psf_iterative=False):
+                 linearity_limit=None, psf_iterative=False, catalogue_cache=True,
+                 catalogue_cache_dir=sky_catalogue.CACHE_DIR):
         '''
         Parameters
         ----------
@@ -206,6 +208,13 @@ class cal_photom():
         psf_localbkg_radii : (float, float) or None
             Annulus (pixels) for the per-star local background in the PSF
             fit; None uses the background-subtracted image as it is.
+        catalogue_cache : bool
+            True (default) takes the catalogue magnitudes and the stellar-locus
+            extinction from one catalogue cone per field, cached in
+            `catalogue_cache_dir` (sky_catalogue). False uses calibrimbore's
+            own queries (one per 0.2 deg patch for the extinction).
+        catalogue_cache_dir : str or None
+            Cache directory for those cones; None downloads every time.
         psf_iterative : bool
             False (default) fits the PSF once at each detected source. True
             re-detects with DAOStarFinder and fits new residual-image
@@ -366,6 +375,8 @@ class cal_photom():
         self.psf_fit_shape = int(psf_fit_shape)
         self.psf_localbkg_radii = psf_localbkg_radii
         self.psf_iterative = bool(psf_iterative)
+        self.catalogue_cache = bool(catalogue_cache)
+        self.catalogue_cache_dir = catalogue_cache_dir
         self.spatial_psf_grid = spatial_psf_grid
         self.spatial_psf_min_stars = spatial_psf_min_stars
         self.deblend = deblend
@@ -1130,8 +1141,27 @@ class cal_photom():
         self.dec = dec
         self.pred_mag_err = None
         if self.sauron is not None:
-            self.pred_mag = self.sauron.estimate_mag(ra=ra, dec=dec, close=True)
+            self.pred_mag = self._estimate_mag(ra, dec)
         self.sauron = None
+
+    def _estimate_mag(self, ra, dec, extinction_radius=0.2, match_radius=5 / 60**2):
+        """calibrimbore estimate_mag with the catalogue magnitudes and the stellar-locus extinction taken from one
+        cached catalogue cone (sky_catalogue) covering the frame plus `extinction_radius` deg. Falls back to
+        calibrimbore's own queries when catalogue_cache is False or the cone would exceed 1 deg, where calibrimbore
+        switches SkyMapper to VizieR DR1.1."""
+        system = self.sauron.system
+        ok = np.isfinite(ra) & np.isfinite(dec)
+        if not self.catalogue_cache or system not in ('skymapper', 'ps1') or not ok.any():
+            return self.sauron.estimate_mag(ra=ra, dec=dec, close=True)
+        ra0, dec0 = np.nanmedian(ra[ok]), np.nanmedian(dec[ok])
+        radius = 1.1 * np.max(sky_catalogue.angular_sep(ra[ok], dec[ok], ra0, dec0)) + extinction_radius
+        if radius > 1:
+            logger.info(f'Catalogue cone {radius:.2f} deg exceeds 1 deg; using calibrimbore queries')
+            return self.sauron.estimate_mag(ra=ra, dec=dec, close=True)
+        cat = sky_catalogue.region(system, ra0, dec0, radius, cache_dir=self.catalogue_cache_dir)
+        mags = self.sauron._match_sources(np.asarray(ra), np.asarray(dec), cat, match_radius)
+        self.sauron.get_extinctions = lambda m: sky_catalogue.slr_extinction(m, cat, system, extinction_radius)
+        return self.sauron.estimate_mag(mags=mags)
 
     # ------------------------------------------------------------------
     # Calibration set construction (identity-preserving)
