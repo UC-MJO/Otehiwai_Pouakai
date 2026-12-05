@@ -193,7 +193,7 @@ class cal_photom():
                  pixel_scale_arcsec=0.72, error=None,
                  epsf_size=11, psf_fit_shape=11, psf_localbkg_radii=(9, 13),
                  spatial_psf_grid=None, spatial_psf_min_stars=15, deblend=True,
-                 cosmic_noise_from_error=True):
+                 cosmic_noise_from_error=True, aperture_radius_fwhm=np.sqrt(2)):
         '''
         Parameters
         ----------
@@ -212,6 +212,9 @@ class cal_photom():
         spatial_psf_min_stars : int
             Calibration stars a grid node needs for its own ePSF; nodes
             with fewer use the frame's global ePSF.
+        aperture_radius_fwhm : float
+            Radius of the photometric aperture (flux_ap, mag_ap) in units of
+            the frame's measured FWHM.
         cosmic_noise_from_error : bool
             Give astroscrappy the frame's variance (ERR^2) and gain for its
             noise model when the ERR map exists; False uses astroscrappy's
@@ -355,6 +358,8 @@ class cal_photom():
         self.spatial_psf_min_stars = spatial_psf_min_stars
         self.deblend = deblend
         self.cosmic_noise_from_error = cosmic_noise_from_error
+        self.aperture_radius_fwhm = float(aperture_radius_fwhm)
+        self.zeropoint_results_ap = None
         self.spatial_psf_nodes = None
         self.assess_spatial_variation = assess_spatial_variation
         self.zp_surface_ptp = np.nan
@@ -522,6 +527,7 @@ class cal_photom():
             flux_ap, err_ap, snr_ap, bkg_term_psf = do_aperture_photometry(
                 self.data, psf_positions, fwhm=self.measured_fwhm_px,
                 redflat_systematic=self.redflat_systematic, error=self.error,
+                radius_fwhm=self.aperture_radius_fwhm,
             )
 
             result_table['flux_err'] = np.sqrt(
@@ -659,6 +665,10 @@ class cal_photom():
                 self.calibration_df['zp_Neff'] = self.zeropoint_results['N_eff']
                 self.calibration_df['maglim3'] = self.maglim3
                 self.calibration_df['maglim5'] = self.maglim5
+                self.calibration_df['pred_mag'] = self.pred_mag
+                if self.pred_mag_err is not None:
+                    self.calibration_df['pred_mag_err'] = self.pred_mag_err
+                self._aperture_magnitudes(mag_limit=19.0, sigma=3.0, maxiters=5)
 
                 self.calibration_df = self.calibration_df[
                     np.isfinite(self.calibration_df['mag'].values)
@@ -1484,6 +1494,36 @@ class cal_photom():
             "zp_chi2nu": chi2nu, "N_eff": n_eff,
         }
         self.zeropoint_results = results
+
+    def _aperture_magnitudes(self, mag_limit=19.0, sigma=3.0, maxiters=5):
+        """
+        Calibrated aperture magnitudes (mag_ap, mag_ap_err) for the
+        calibration table, with their own zero point (zp_ap, zp_ap_err)
+        fitted to the catalogue magnitudes exactly as estimate_zeropoint
+        does for the PSF magnitudes, on the aperture fluxes (flux_ap,
+        flux_ap_err) measured with the ERR map.
+        """
+        df = self.calibration_df
+        with np.errstate(divide='ignore', invalid='ignore'):
+            sysmag_ap = -2.5 * np.log10(df['flux_ap'].values)
+            sysmag_ap_err = 2.5 / np.log(10) * df['flux_ap_err'].values / df['flux_ap'].values
+        pred = np.asarray(self.pred_mag, dtype=float)
+        pred_err = (np.asarray(self.pred_mag_err, dtype=float) if self.pred_mag_err is not None
+                    else np.zeros_like(pred))
+        zps = pred - sysmag_ap
+        errs = np.sqrt(sysmag_ap_err ** 2 + pred_err ** 2)
+        good = (np.isfinite(zps) & np.isfinite(errs) & (errs > 1e-6) & (pred < mag_limit))
+        if good.sum() < 5:
+            return
+        zp, zp_sigma, n, _, zp_err, chi2nu = self._weighted_clipped_zeropoint(
+            zps[good], errs[good], sigma=sigma, maxiters=maxiters)
+        self.zeropoint_results_ap = {'zp_median': zp, 'zp_sigma': zp_sigma, 'zp_err': zp_err,
+                                     'zp_chi2nu': chi2nu, 'N_eff': n}
+        df['sysmag_ap'] = sysmag_ap
+        df['mag_ap'] = sysmag_ap + zp
+        df['mag_ap_err'] = np.sqrt(sysmag_ap_err ** 2 + zp_err ** 2)
+        df['zp_ap'] = zp
+        df['zp_ap_err'] = zp_err
 
     # ------------------------------------------------------------------
     # Cosmic ray cleaning

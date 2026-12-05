@@ -726,13 +726,15 @@ def fwhm_compute(epsf):
 
 
 def do_aperture_photometry(data, positions, fwhm=2.5, gain=None, redflat_systematic=None,
-                           error=None):
+                           error=None, radius_fwhm=np.sqrt(2)):
     """
     Simple circular-aperture photometry with annulus-based background
     subtraction.
 
     Parameters
     ----------
+    radius_fwhm : float
+        Aperture radius in units of `fwhm`.
     error : 2D ndarray or None
         1-sigma uncertainty per pixel (the ERR extension). When given,
         the source and sky pixel noise inside the aperture is the sum of
@@ -772,7 +774,7 @@ def do_aperture_photometry(data, positions, fwhm=2.5, gain=None, redflat_systema
         empty = np.array([])
         return empty, empty, empty, empty
 
-    r_ap = fwhm * np.sqrt(2)
+    r_ap = fwhm * radius_fwhm
     ap = CircularAperture(positions, r=r_ap)
     ann = CircularAnnulus(positions, r_in=4 * fwhm, r_out=6 * fwhm)
 
