@@ -502,7 +502,7 @@ def photometry(data_bkg, epsf, positions, daofind, progress_bar=False,
                max_iter=30, tol=1e-4, size=15, min_separation=13, fwhm=3.2,
                auto_limit_group_size=True, max_group_size=25,
                min_separation_floor=2.0, backoff_attempts=4, use_grouping=True,
-               error=None, localbkg_radii=(9, 13), edge_margin=None):
+               error=None, localbkg_radii=(9, 13), edge_margin=None, iterative=False):
     """
     Iterative PSF-based centroiding and photometry using
     IterativePSFPhotometry.
@@ -527,6 +527,11 @@ def photometry(data_bkg, epsf, positions, daofind, progress_bar=False,
         not fitted. None uses size // 2 + 1, so every fit box lies inside
         the image; photutils 1.13 with astropy 7 raises a ValueError in
         the residual image when a model box ends exactly on the edge.
+    iterative : bool
+        False (default) fits one PSFPhotometry pass seeded at `positions`,
+        so each output row is one input source. True runs
+        IterativePSFPhotometry: `daofind` re-detects the sources and up to
+        `max_iter` passes fit new detections in the residual image.
     epsf : EPSFModel
         Normalized ePSF model.
     positions : array_like
@@ -627,15 +632,25 @@ def photometry(data_bkg, epsf, positions, daofind, progress_bar=False,
         bkg_estimator = LocalBackground(bkg_estimator=MMMBackground(), inner_radius=localbkg_radii[0],
                                         outer_radius=localbkg_radii[1])
 
-    if not use_grouping:
-        psf_photometry_obj = IterativePSFPhotometry(
-            finder=daofind, grouper=None, localbkg_estimator=bkg_estimator,
-            psf_model=epsf, fitter=fitter, fit_shape=(size, size), aperture_radius=1.4 * fwhm,
-            maxiters=max_iter, progress_bar=progress_bar,
+    def make(grouper):
+        if iterative:
+            return IterativePSFPhotometry(
+                finder=daofind, grouper=grouper, localbkg_estimator=bkg_estimator,
+                psf_model=epsf, fitter=fitter, fit_shape=(size, size), aperture_radius=1.4 * fwhm,
+                maxiters=max_iter, progress_bar=progress_bar,
+            )
+        return PSFPhotometry(
+            grouper=grouper, localbkg_estimator=bkg_estimator, psf_model=epsf, fitter=fitter,
+            fit_shape=(size, size), aperture_radius=1.4 * fwhm, progress_bar=progress_bar,
         )
+
+    init = None if iterative else Table({'x': positions[:, 0], 'y': positions[:, 1]})
+
+    if not use_grouping:
+        psf_photometry_obj = make(None)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            return psf_photometry_obj(nddata.data, error=error)
+            return psf_photometry_obj(nddata.data, error=error, init_params=init)
 
     if auto_limit_group_size:
         safe_sep, largest = pick_safe_group_separation(
@@ -651,16 +666,11 @@ def photometry(data_bkg, epsf, positions, daofind, progress_bar=False,
     attempt_separation = min_separation
     last_exc = None
     for attempt in range(backoff_attempts + 1):
-        group_maker = SourceGrouper(min_separation=attempt_separation)
-        psf_photometry_obj = IterativePSFPhotometry(
-            finder=daofind, grouper=group_maker, localbkg_estimator=bkg_estimator,
-            psf_model=epsf, fitter=fitter, fit_shape=(size, size), aperture_radius=1.4 * fwhm,
-            maxiters=max_iter, progress_bar=progress_bar,
-        )
+        psf_photometry_obj = make(SourceGrouper(min_separation=attempt_separation))
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                result_tab = psf_photometry_obj(nddata.data, error=error)
+                result_tab = psf_photometry_obj(nddata.data, error=error, init_params=init)
             return result_tab
         except RecursionError as e:
             last_exc = e

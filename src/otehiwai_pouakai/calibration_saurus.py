@@ -194,7 +194,7 @@ class cal_photom():
                  epsf_size=11, psf_fit_shape=11, psf_localbkg_radii=(9, 13),
                  spatial_psf_grid=None, spatial_psf_min_stars=15, deblend=True,
                  cosmic_noise_from_error=True, aperture_radius_fwhm=np.sqrt(2),
-                 linearity_limit=None):
+                 linearity_limit=None, psf_iterative=False):
         '''
         Parameters
         ----------
@@ -206,6 +206,10 @@ class cal_photom():
         psf_localbkg_radii : (float, float) or None
             Annulus (pixels) for the per-star local background in the PSF
             fit; None uses the background-subtracted image as it is.
+        psf_iterative : bool
+            False (default) fits the PSF once at each detected source. True
+            re-detects with DAOStarFinder and fits new residual-image
+            detections for up to 30 passes (photutils IterativePSFPhotometry).
         spatial_psf_grid : (int, int) or None
             (nx, ny) grid of ePSFs combined into a GriddedPSFModel, so the
             PSF fitted to each star follows its position; None fits one
@@ -361,6 +365,7 @@ class cal_photom():
         self.epsf_size = int(epsf_size)
         self.psf_fit_shape = int(psf_fit_shape)
         self.psf_localbkg_radii = psf_localbkg_radii
+        self.psf_iterative = bool(psf_iterative)
         self.spatial_psf_grid = spatial_psf_grid
         self.spatial_psf_min_stars = spatial_psf_min_stars
         self.deblend = deblend
@@ -518,6 +523,7 @@ class cal_photom():
                 min_separation=resolved_min_separation, fwhm=self.measured_fwhm_px,
                 max_group_size=self.max_group_size, use_grouping=self.use_grouping,
                 error=self.error, localbkg_radii=self.psf_localbkg_radii,
+                iterative=self.psf_iterative,
             )
             result_table = result_table.to_pandas()
 
