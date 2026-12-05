@@ -192,7 +192,8 @@ class cal_photom():
                  assess_spatial_variation=True,
                  pixel_scale_arcsec=0.72, error=None,
                  epsf_size=11, psf_fit_shape=11, psf_localbkg_radii=(9, 13),
-                 spatial_psf_grid=None, spatial_psf_min_stars=15, deblend=True):
+                 spatial_psf_grid=None, spatial_psf_min_stars=15, deblend=True,
+                 cosmic_noise_from_error=True):
         '''
         Parameters
         ----------
@@ -211,6 +212,10 @@ class cal_photom():
         spatial_psf_min_stars : int
             Calibration stars a grid node needs for its own ePSF; nodes
             with fewer use the frame's global ePSF.
+        cosmic_noise_from_error : bool
+            Give astroscrappy the frame's variance (ERR^2) and gain for its
+            noise model when the ERR map exists; False uses astroscrappy's
+            defaults (gain 1, read noise 6.5 e-, noise from the data).
         deblend : bool
             Subtract the modelled flux of neighbours (local_flux_contamination
             on this frame's measured fluxes) from each star before
@@ -349,6 +354,7 @@ class cal_photom():
         self.spatial_psf_grid = spatial_psf_grid
         self.spatial_psf_min_stars = spatial_psf_min_stars
         self.deblend = deblend
+        self.cosmic_noise_from_error = cosmic_noise_from_error
         self.spatial_psf_nodes = None
         self.assess_spatial_variation = assess_spatial_variation
         self.zp_surface_ptp = np.nan
@@ -1490,7 +1496,7 @@ class cal_photom():
         # and the gain are passed; otherwise its defaults apply.
         kwargs = dict(sigclip=4.5, sigfrac=0.3, objlim=5.0, cleantype='medmask')
         gain = self.header.get('GAIN') if self.header is not None else None
-        if self.error is not None and gain is not None:
+        if self.cosmic_noise_from_error and self.error is not None and gain is not None:
             kwargs.update(invar=np.ascontiguousarray(np.nan_to_num(self.error, nan=np.nanmax(self.error)) ** 2,
                                                      dtype=np.float32),
                           gain=float(gain))
