@@ -193,7 +193,8 @@ class cal_photom():
                  pixel_scale_arcsec=0.72, error=None,
                  epsf_size=11, psf_fit_shape=11, psf_localbkg_radii=(9, 13),
                  spatial_psf_grid=None, spatial_psf_min_stars=15, deblend=True,
-                 cosmic_noise_from_error=True, aperture_radius_fwhm=np.sqrt(2)):
+                 cosmic_noise_from_error=True, aperture_radius_fwhm=np.sqrt(2),
+                 linearity_limit=None):
         '''
         Parameters
         ----------
@@ -212,6 +213,12 @@ class cal_photom():
         spatial_psf_min_stars : int
             Calibration stars a grid node needs for its own ePSF; nodes
             with fewer use the frame's global ePSF.
+        linearity_limit : float or None
+            Highest trustworthy pixel value (ADU above bias and dark, i.e.
+            the reduced image plus the subtracted sky REDSKY). A star with
+            any pixel at or above it within 5 px of its centre is treated
+            as saturated and not used. None keeps the older test: a star is
+            saturated when 10 % of its 11 x 11 box exceeds 45000 ADU.
         aperture_radius_fwhm : float
             Radius of the photometric aperture (flux_ap, mag_ap) in units of
             the frame's measured FWHM.
@@ -359,6 +366,7 @@ class cal_photom():
         self.deblend = deblend
         self.cosmic_noise_from_error = cosmic_noise_from_error
         self.aperture_radius_fwhm = float(aperture_radius_fwhm)
+        self.linearity_limit = linearity_limit
         self.zeropoint_results_ap = None
         self.spatial_psf_nodes = None
         self.assess_spatial_variation = assess_spatial_variation
@@ -982,7 +990,12 @@ class cal_photom():
         for i in range(len(self.positions)):
             x = self.positions[:, 0][i]
             y = self.positions[:, 1][i]
-            sat_mask.append(not self.is_saturated_star(x, y, box=11, sat_level=45000, frac=0.10))
+            if self.linearity_limit is None:
+                sat_mask.append(not self.is_saturated_star(x, y, box=11, sat_level=45000, frac=0.10))
+            else:
+                sky = float(self.header.get('REDSKY', 0.0) or 0.0)
+                sat_mask.append(not self.is_saturated_star(x, y, box=11, sat_level=self.linearity_limit - sky,
+                                                           frac=1e-9))
 
         sat_mask = np.array(sat_mask, dtype=bool)
         self.sat_mask = sat_mask
