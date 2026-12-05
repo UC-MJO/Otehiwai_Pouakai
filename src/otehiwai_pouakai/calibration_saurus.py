@@ -1328,39 +1328,43 @@ class cal_photom():
         c0, cx, cy = self.zp_plane_coeffs
         return c0 + cx * np.asarray(x) + cy * np.asarray(y)
 
-    def Fit_surface(self, mask=None, smoother=100):
+    def Fit_surface(self, mask=None, smoother=100, step=8):
+        """Smooth zero-point surface from the per-star zero points: linear interpolation between stars (nearest
+        outside their hull, flagged 128|4 in the bitmask), then a Gaussian of width `smoother` pixels. The surface is
+        built on a grid every `step` pixels and interpolated bilinearly to every pixel; step=1 builds it per pixel."""
         ind = np.isfinite(self.zps)
         if mask is not None:
             ind = ind & mask
 
-        x_data = (self.calibration_df['x_fit'].values[ind] + 0.5).astype(int)
-        y_data = (self.calibration_df['y_fit'].values[ind] + 0.5).astype(int)
+        x_data = self.calibration_df['x_fit'].values[ind]
+        y_data = self.calibration_df['y_fit'].values[ind]
         z_data = self.zps[ind]
-        zpimage = np.full_like(self.data, np.nan, dtype=float)
-        zpimage[y_data, x_data] = z_data
+        ny, nx = np.shape(self.data)
 
-        x = np.arange(0, zpimage.shape[1])
-        y = np.arange(0, zpimage.shape[0])
-        arr = np.ma.masked_invalid(zpimage)
-        xx, yy = np.meshgrid(x, y)
-        x1 = xx[~arr.mask]
-        y1 = yy[~arr.mask]
-        newarr = arr[~arr.mask]
-
-        if x1.size < 4:
+        if z_data.size < 4:
             # Not enough points for a meaningful surface; return a flat
             # surface at the median ZP rather than letting griddata fail.
-            flat = np.full_like(zpimage, np.nanmedian(z_data) if z_data.size else np.nan)
-            bitmask = np.full_like(zpimage, 128 | 4, dtype=int)
+            flat = np.full((ny, nx), np.nanmedian(z_data) if z_data.size else np.nan)
+            bitmask = np.full((ny, nx), 128 | 4, dtype=int)
             return flat, bitmask
 
-        estimate = griddata((x1, y1), newarr.ravel(), (xx, yy), method='linear')
-        bitmask = np.zeros_like(zpimage, dtype=int)
-        bitmask[np.isnan(estimate)] = 128 | 4
-        nearest = griddata((x1, y1), newarr.ravel(), (xx, yy), method='nearest')
-        estimate[np.isnan(estimate)] = nearest[np.isnan(estimate)]
-        estimate = gaussian_filter(estimate, smoother)
-        return estimate, bitmask
+        step = max(int(step), 1)
+        gx, gy = np.arange(0, nx, step), np.arange(0, ny, step)
+        xx, yy = np.meshgrid(gx, gy)
+        pts = (np.round(x_data), np.round(y_data))
+        estimate = griddata(pts, z_data, (xx, yy), method='linear')
+        outside = np.isnan(estimate)
+        nearest = griddata(pts, z_data, (xx, yy), method='nearest')
+        estimate[outside] = nearest[outside]
+        estimate = gaussian_filter(estimate, smoother / step)
+
+        if step == 1:
+            bitmask = np.where(outside, 128 | 4, 0)
+            return estimate, bitmask
+        fy, fx = np.mgrid[0:ny, 0:nx] / step
+        full = map_coordinates(estimate, [fy, fx], order=1, mode='nearest')
+        bitmask = np.where(map_coordinates(outside.astype(float), [fy, fx], order=0, mode='nearest') > 0.5, 128 | 4, 0)
+        return full, bitmask
 
     def ZP_correction(self, sigma=2):
         """Correct the zeropoint for residual spatial (e.g. background/
