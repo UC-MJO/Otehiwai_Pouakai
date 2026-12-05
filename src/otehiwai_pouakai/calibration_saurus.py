@@ -66,7 +66,7 @@ from scipy.interpolate import griddata
 from scipy.optimize import minimize
 
 from .gaia_query import get_gaia_region, gaia_cone
-from . import sky_catalogue
+from . import sky_catalogue, analytic_psf
 from .psf_photometry import (build_epsf, build_epsf_adaptive, photometry, do_aperture_photometry,
                              compute_aperture_correction,
                              mag_error, local_flux_contamination, PSFGroupingError)
@@ -196,7 +196,9 @@ class cal_photom():
                  spatial_psf_grid=None, spatial_psf_min_stars=15, deblend=True,
                  cosmic_noise_from_error=True, aperture_radius_fwhm=np.sqrt(2),
                  linearity_limit=None, psf_iterative=False, catalogue_cache=True,
-                 epsf_min_snr=None, epsf_min_stars=10,
+                 epsf_min_snr=None, epsf_min_stars=10, psf_model='epsf',
+                 psf_widths=(0.5, 1.0, 2.0, 4.0), psf_degrees=(4, 4, 2, 0), psf_spatial_order=0,
+                 psf_build_radius_fwhm=2.0, psf_fit_radius_fwhm=1.5, psf_fit_background=False,
                  catalogue_cache_dir=sky_catalogue.CACHE_DIR):
         '''
         Parameters
@@ -209,6 +211,18 @@ class cal_photom():
         psf_localbkg_radii : (float, float) or None
             Annulus (pixels) for the per-star local background in the PSF
             fit; None uses the background-subtracted image as it is.
+        psf_model : str
+            'epsf' (default): photutils ePSF on a pixel grid. 'gausspoly':
+            analytic_psf.GaussPolyPSF, Gaussians of widths `psf_widths` x
+            sigma times 2-D polynomials of degrees `psf_degrees` (the
+            HOTPANTS kernel basis), coefficients varying as a polynomial of
+            order `psf_spatial_order` over the detector, built from the
+            stars `epsf_min_snr` selects within `psf_build_radius_fwhm`
+            FWHM and fitted to each star (x, y, flux, and a constant
+            background if `psf_fit_background`) within
+            `psf_fit_radius_fwhm` FWHM, weighted by the error image. The
+            ePSF options (epsf_size, psf_fit_shape, psf_localbkg_radii,
+            spatial_psf_grid, psf_iterative) apply to 'epsf' only.
         epsf_min_snr : float or None
             Only matched stars with at least this aperture S/N build the
             ePSF (all are still fitted); if fewer than `epsf_min_stars`
@@ -385,6 +399,14 @@ class cal_photom():
         self.psf_iterative = bool(psf_iterative)
         self.catalogue_cache = bool(catalogue_cache)
         self.epsf_min_snr = epsf_min_snr
+        self.psf_model = psf_model
+        self.psf_widths = tuple(psf_widths)
+        self.psf_degrees = tuple(psf_degrees)
+        self.psf_spatial_order = int(psf_spatial_order)
+        self.psf_build_radius_fwhm = float(psf_build_radius_fwhm)
+        self.psf_fit_radius_fwhm = float(psf_fit_radius_fwhm)
+        self.psf_fit_background = bool(psf_fit_background)
+        self.analytic_psf = None
         self.epsf_min_stars = int(epsf_min_stars)
         self.catalogue_cache_dir = catalogue_cache_dir
         self.spatial_psf_grid = spatial_psf_grid
@@ -498,62 +520,65 @@ class cal_photom():
                 n = max(int(np.sum(np.asarray(self.sources['snr_ap']) >= self.epsf_min_snr)), self.epsf_min_stars)
                 epsf_stars = self.sources[np.sort(order[:n])]
             self.epsf_nstars = len(epsf_stars)
-            epsf_data, epsf, epsf_quality = build_epsf_adaptive(
-                self.data, epsf_stars, sampling_candidates=self.epsf_sampling_candidates,
-                size=self.epsf_size,
-            )
-            self.epsf_quality = epsf_quality
-
-            if epsf is None:
-                reasons = '; '.join(epsf_quality.reasons) if epsf_quality.reasons else 'unknown reason'
-                logger.warning(f'ePSF build failed; aborting calibration. Reasons: {reasons}')
-                self.zeropoint_results = None
-                self.calibration_df = None
-                return
-
-            if epsf_quality.verdict == 'warn':
-                logger.warning(f'ePSF build quality warning(s): {"; ".join(epsf_quality.reasons)}')
-
-            # PSF photometry on exactly the matched/isolated star positions
-            # (not the full re-detected source list), so identity carries
-            # through cleanly.
-            matched_positions = np.column_stack(
-                (self.sources['x'], self.sources['y'])
-            )
-
-            # group_min_separation_px (see __init__ docstring) controls
-            # how large a simultaneous multi-star fit group can get --
-            # exposed for tuning per target type rather than fixed
-            # pipeline-wide (see calibration_diagnostics.py's grouping-
-            # stability sweep).
-            if self.group_min_separation_px is None:
-                resolved_min_separation = self.measured_fwhm_px * self.group_min_separation_fwhm_factor
-                logger.info(f'Deriving group_min_separation_px from measured FWHM: '
-                            f'{self.measured_fwhm_px:.2f}px * {self.group_min_separation_fwhm_factor} '
-                            f'= {resolved_min_separation:.2f}px')
+            if self.psf_model == 'gausspoly':
+                result_table = self._gausspoly_photometry(epsf_stars)
             else:
-                resolved_min_separation = self.group_min_separation_px
-
-            psf_model = epsf
-            if self.spatial_psf_grid is not None:
-                nx, ny = self.spatial_psf_grid
-                psf_model, spatial = build_gridded_epsf(
-                    self.data, epsf_stars, self.data.shape,
-                    oversampling=epsf_quality.metrics.get('oversampling_used', self.epsf_sampling_candidates[0]),
-                    nx=nx, ny=ny, min_stars_per_node=self.spatial_psf_min_stars, size=self.epsf_size,
+                epsf_data, epsf, epsf_quality = build_epsf_adaptive(
+                    self.data, epsf_stars, sampling_candidates=self.epsf_sampling_candidates,
+                    size=self.epsf_size,
                 )
-                self.spatial_psf_nodes = sum(e is not None for e in spatial.node_epsf)
-                logger.info(f'Spatial PSF: {self.spatial_psf_nodes}/{nx * ny} grid nodes have their own ePSF')
+                self.epsf_quality = epsf_quality
 
-            result_table = photometry(
-                self.data, psf_model, matched_positions, self.daofind,
-                progress_bar=False, max_iter=30, tol=1e-4, size=self.psf_fit_shape,
-                min_separation=resolved_min_separation, fwhm=self.measured_fwhm_px,
-                max_group_size=self.max_group_size, use_grouping=self.use_grouping,
-                error=self.error, localbkg_radii=self.psf_localbkg_radii,
-                iterative=self.psf_iterative,
-            )
-            result_table = result_table.to_pandas()
+                if epsf is None:
+                    reasons = '; '.join(epsf_quality.reasons) if epsf_quality.reasons else 'unknown reason'
+                    logger.warning(f'ePSF build failed; aborting calibration. Reasons: {reasons}')
+                    self.zeropoint_results = None
+                    self.calibration_df = None
+                    return
+
+                if epsf_quality.verdict == 'warn':
+                    logger.warning(f'ePSF build quality warning(s): {"; ".join(epsf_quality.reasons)}')
+
+                # PSF photometry on exactly the matched/isolated star positions
+                # (not the full re-detected source list), so identity carries
+                # through cleanly.
+                matched_positions = np.column_stack(
+                    (self.sources['x'], self.sources['y'])
+                )
+
+                # group_min_separation_px (see __init__ docstring) controls
+                # how large a simultaneous multi-star fit group can get --
+                # exposed for tuning per target type rather than fixed
+                # pipeline-wide (see calibration_diagnostics.py's grouping-
+                # stability sweep).
+                if self.group_min_separation_px is None:
+                    resolved_min_separation = self.measured_fwhm_px * self.group_min_separation_fwhm_factor
+                    logger.info(f'Deriving group_min_separation_px from measured FWHM: '
+                                f'{self.measured_fwhm_px:.2f}px * {self.group_min_separation_fwhm_factor} '
+                                f'= {resolved_min_separation:.2f}px')
+                else:
+                    resolved_min_separation = self.group_min_separation_px
+
+                psf_model = epsf
+                if self.spatial_psf_grid is not None:
+                    nx, ny = self.spatial_psf_grid
+                    psf_model, spatial = build_gridded_epsf(
+                        self.data, epsf_stars, self.data.shape,
+                        oversampling=epsf_quality.metrics.get('oversampling_used', self.epsf_sampling_candidates[0]),
+                        nx=nx, ny=ny, min_stars_per_node=self.spatial_psf_min_stars, size=self.epsf_size,
+                    )
+                    self.spatial_psf_nodes = sum(e is not None for e in spatial.node_epsf)
+                    logger.info(f'Spatial PSF: {self.spatial_psf_nodes}/{nx * ny} grid nodes have their own ePSF')
+
+                result_table = photometry(
+                    self.data, psf_model, matched_positions, self.daofind,
+                    progress_bar=False, max_iter=30, tol=1e-4, size=self.psf_fit_shape,
+                    min_separation=resolved_min_separation, fwhm=self.measured_fwhm_px,
+                    max_group_size=self.max_group_size, use_grouping=self.use_grouping,
+                    error=self.error, localbkg_radii=self.psf_localbkg_radii,
+                    iterative=self.psf_iterative,
+                )
+                result_table = result_table.to_pandas()
 
             # IterativePSFPhotometry's output order corresponds to the
             # input init_params order for single-iteration, non-grouped
@@ -1160,6 +1185,26 @@ class cal_photom():
         if self.sauron is not None:
             self.pred_mag = self._estimate_mag(ra, dec)
         self.sauron = None
+
+    def _gausspoly_photometry(self, psf_stars):
+        """PSF photometry of every matched star with an analytic_psf.GaussPolyPSF built from `psf_stars`. Weighted
+        by the error image (by the background rms when the image has none). Returns a DataFrame with x_fit, y_fit,
+        flux_fit, flux_err, chi2nu."""
+        fwhm = self.measured_fwhm_px
+        err = self.error if self.error is not None else np.full(self.data.shape, float(self.background_rms))
+        xs, ys = np.asarray(self.sources['x'], float), np.asarray(self.sources['y'], float)
+        f_all = do_aperture_photometry(self.data, np.column_stack((xs, ys)), fwhm=fwhm,
+                                       redflat_systematic=self.redflat_systematic, error=self.error)[0]
+        px, py = np.asarray(psf_stars['x'], float), np.asarray(psf_stars['y'], float)
+        pf = do_aperture_photometry(self.data, np.column_stack((px, py)), fwhm=fwhm,
+                                    redflat_systematic=self.redflat_systematic, error=self.error)[0]
+        psf, out = analytic_psf.build_and_fit(
+            self.data, err, px, py, pf, xs, ys, f_all, fwhm, widths=self.psf_widths, degrees=self.psf_degrees,
+            spatial_order=self.psf_spatial_order, build_radius_fwhm=self.psf_build_radius_fwhm,
+            fit_radius_fwhm=self.psf_fit_radius_fwhm, background=self.psf_fit_background)
+        self.analytic_psf = psf
+        ok = np.isfinite(out['x_fit']) & np.isfinite(out['y_fit']) & np.isfinite(out['flux_fit'])
+        return out[ok].reset_index(drop=True)
 
     def _estimate_mag(self, ra, dec, extinction_radius=0.2, match_radius=5 / 60**2):
         """calibrimbore estimate_mag with the catalogue magnitudes and the stellar-locus extinction taken from one
