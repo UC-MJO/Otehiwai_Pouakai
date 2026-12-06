@@ -2,7 +2,7 @@
 
 End-to-end FLI/B&C astronomical image reduction, astrometric (WCS), and
 photometric calibration pipeline: dark/flat master-building, advanced structure background
-subtraction, ePSF-based photometry, Gaia/`calibrimbore`-based zeropoint
+subtraction, analytic-PSF photometry, Gaia/`calibrimbore`-based zeropoint
 calibration (accounting for atmospheric corrections), and cron-friendly orchestration with persistent
 failure-tracking so re-runs don't re-attempt known-bad frames.
 
@@ -336,7 +336,7 @@ cadence.
 | `match_tol_px` | `2.5` | Positional match tolerance (px) between detected sources and the reference (Gaia) catalog. |
 | `isolation_radius_px` | `21.0` | Search radius (px) used to estimate flux contamination from neighbours for each calibration star. |
 | `max_contamination_frac` | `0.05` | Calibration stars with more than this fraction of contaminating flux within `isolation_radius_px` are excluded. |
-| `max_calibration_stars` | `150` | Caps the number of (brightest) stars fed into ePSF building/PSF photometry, for numerical stability. |
+| `max_calibration_stars` | `150` | Caps the number of (brightest) stars used for the PSF model and the zero point. |
 | `use_grouping` | `True` | If True, stars close enough together are fit simultaneously in groups (more accurate for blends); if False, every source is fit independently, which structurally avoids a rare `astropy.modeling` recursion failure at the cost of some blended-star accuracy. |
 | `group_min_separation_px` | `None` | Minimum separation (px) for `SourceGrouper`'s simultaneous-fit groups. If `None` (default), derived per-frame from the frame's own measured FWHM (see `group_min_separation_fwhm_factor`) instead of a fixed value, so grouping tracks each frame's actual PSF width. Ignored if `use_grouping=False`. |
 | `group_min_separation_fwhm_factor` | `2.0` | Multiplier on the frame's measured FWHM used to derive `group_min_separation_px` when that's `None`. |
@@ -364,6 +364,30 @@ read noise used are written to the primary header as `GAIN` (e-/ADU) and
 `RDNOISE` (e-). The calibration stage weights the PSF fits with this map,
 takes the aperture flux errors from it, scales it with the ZP=25 recast
 and writes it with the calibrated frame.
+
+## Calibration photometry
+`cal_photom` (`calibration_saurus.py`) calibrates each solved frame as follows (defaults; every step is an option):
+
+- **Astrometry** (`refine_wcs=True`): the solve-field TAN-SIP WCS is refitted (SIP degree 3) to the detected stars
+  matched to Gaia DR4 (`gaia_release='dr4'`, positions moved from each source's epoch to the frame time). The
+  refined WCS is written to the calibrated file with `WCSREF` and `WCSRMS`; on Octans frames it takes the residuals
+  from over 1 px to about 0.1 px.
+- **Background** (`psf_bkg_box_fwhm=8`): a residual background surface on boxes of 8 FWHM, sources masked, is
+  subtracted before the PSF fit; the reduction's 100 px background leaves local sky errors that dominate faint stars.
+- **PSF** (`psf_model='gausspoly'`, `analytic_psf.py`): Gaussians of 0.5, 1, 2 and 4 sigma times 2-D polynomials of
+  degrees 4, 4, 2 and 0 (the HOTPANTS kernel basis), coefficients varying linearly over the detector
+  (`psf_spatial_order=1`), fitted to the matched stars within 2 FWHM and weighted by the `ERR` image. Each star is
+  fitted for x, y and flux within 1.5 FWHM; its position carries a Gaussian prior about its Gaia position of width
+  the frame's WCS uncertainty (`psf_position_prior=True`). The photutils ePSF remains as `psf_model='epsf'`.
+- **Catalogue** (`catalogue_cache=True`): calibrimbore's SkyMapper or PS1 magnitudes and stellar-locus extinction come
+  from one cached cone per field.
+- **Zero point**: weighted, clipped mean over the calibration stars; `ZP_ERR` is its standard error scaled by
+  sqrt(`ZP_CHI2`) when that exceeds 1. Aperture magnitudes (`mag_ap`) with their own zero point are kept in the
+  photometry table.
+
+On repeated J0623 frames (Octans, 2026-11-16) the median per-star scatter is 0.005 mag (g) and 0.004 mag (r) for
+stars of 11-15 mag and 0.010 / 0.007 mag for 15-17.5 mag, at or below aperture photometry in every pointing, and the
+two halves of the detector agree to 0.001-0.002 mag. A frame calibrates in about 35 s on one core.
 
 ## Running individual stages: red / wcs / cal only
 
