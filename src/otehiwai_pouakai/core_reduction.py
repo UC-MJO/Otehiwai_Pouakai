@@ -23,6 +23,7 @@ from pathlib import Path
 
 from .dark_masters import get_master_dark
 from .flat_masters import get_master_flat
+from .fringe import template_path, read_template, source_mask as fringe_source_mask, fit_fringe
 from .frame_quality import SepExtractionError
 from .psf_photometry import PSFGroupingError
 from .noise_model import detector_parameters, master_nimages, master_uncertainty, reduction_error, error_hdu
@@ -41,13 +42,21 @@ def reduction_script(updated_sci_list, i, save_location,
                                    'flat_date_tol': 30,
                                    'shape': 2048},
                       bkg_box_size=100, bkg_filter_size=3,
-                      skip_known_failures=True, subtract_background=True):
+                      skip_known_failures=True, subtract_background=True,
+                      fringe_bands=('i',), fringe_dir=None):
     """
     Reduce a single science frame: dark-subtract, flat-field, estimate and
     subtract the sky background, and write a calibrated, gzipped FITS file.
 
     Parameters
     ----------
+    fringe_bands : tuple of str
+        Bands whose fringe pattern is removed (fringe.py): the master
+        fringe template of the band (fringe.template_path, in fringe_dir,
+        default the POUAKAI_MASTER_FRINGE_DIR setting) times the sky is
+        scaled to the background-subtracted frame and subtracted, then
+        the background is estimated again. Frames of a band without a
+        template are reduced as before. Header FRINGE, FRNGAMP, FRNGAERR.
     skip_known_failures : bool
         If True (default), skip this frame without re-attempting it if it
         is recorded in the failure ledger from a previous run -- e.g. a
@@ -150,6 +159,7 @@ def reduction_script(updated_sci_list, i, save_location,
 
     bkg_status = 'SUCCESS'
     bkg_rms_median = np.nan
+    fringe_file, fringe_amp, fringe_amp_err = 'none', np.nan, np.nan
     residual_flatness = np.nan
 
     try:
@@ -157,7 +167,32 @@ def reduction_script(updated_sci_list, i, save_location,
             reduced_data, box_size=bkg_box_size, filter_size=bkg_filter_size,
             plot=False, testing_plot=False, verbose=False,
         )
-        
+
+        if band in fringe_bands:
+            fringe_file = template_path(band, fringe_dir)
+            tmpl, tmpl_err = read_template(fringe_file)
+            if tmpl is None:
+                logger.info(f'{i} {sci_file}: no fringe template {fringe_file}')
+                fringe_file = 'none'
+            elif tmpl.shape != reduced_data.shape:
+                logger.warning(f'{i} {sci_file}: fringe template shape {tmpl.shape} != frame {reduced_data.shape}')
+                fringe_file = 'none'
+            else:
+                sky = float(np.nanmedian(background))
+                resid = reduced_data - background
+                fit_err = error_data if error_data is not None else background_rms
+                mask = fringe_source_mask(resid, fit_err)
+                corrected, fringe_err, fringe_amp, fringe_amp_err = fit_fringe(
+                    resid, fit_err, tmpl * sky, mask,
+                    template_err=None if tmpl_err is None else tmpl_err * sky)
+                reduced_data = reduced_data - (resid - corrected)
+                if error_data is not None:
+                    error_data = fringe_err
+                background, background_rms = determine_background(
+                    reduced_data, box_size=bkg_box_size, filter_size=bkg_filter_size,
+                    plot=False, testing_plot=False, verbose=False,
+                )
+
         if subtract_background:
             reduced_data -= background
             bkg_rms_median = float(np.nanmedian(background_rms))
@@ -195,6 +230,10 @@ def reduction_script(updated_sci_list, i, save_location,
     sci_header['REDBKG'] = ('determine_background', 'Background pipeline script')
     sci_header['REDBKGST'] = (bkg_status, 'Background estimation status')
     sci_header['REDSKY'] = (float(np.nanmedian(background)), 'Median background level')
+    if band in fringe_bands:
+        sci_header['FRINGE'] = (os.path.basename(fringe_file), 'Master fringe template subtracted')
+        _safe_header_set(sci_header, 'FRNGAMP', fringe_amp, 'Fringe amplitude relative to the template')
+        _safe_header_set(sci_header, 'FRNGAERR', fringe_amp_err, 'Error of FRNGAMP')
     _safe_header_set(sci_header, 'REDSKRMS', bkg_rms_median, 'Median per-pixel background RMS')
     _safe_header_set(sci_header, 'REDFLAT', residual_flatness,
                       'Std of per-tile residual sky after subtraction (mag/flux units)')

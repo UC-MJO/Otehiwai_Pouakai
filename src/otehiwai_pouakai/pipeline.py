@@ -157,9 +157,14 @@ class Pouakai:
                  use_grouping=True,
                  epsf_sampling_candidates=(3, 2),
                  assess_spatial_variation=True, subtract_background=True,
+                 fringe_bands=('i',), fringe_dir=None,
                  wcs_input_files=None, wcs_input_dir=None, wcs_input_glob=None,
                  cal_input_files=None, cal_input_dir=None, cal_input_glob=None):
         """
+        fringe_bands, fringe_dir :
+            Bands whose master fringe template (fringe.py) is subtracted in
+            the reduction, and the template folder (default the
+            POUAKAI_MASTER_FRINGE_DIR setting). No template, no change.
         wcs_input_files, wcs_input_dir, wcs_input_glob :
             Override the WCS stage's candidate frame list. By default
             (all None) it globs `save_location/red/*.fits.gz`, i.e. the
@@ -233,7 +238,8 @@ class Pouakai:
             updated_sci_list = update_df(files)
             self.logger.info(f'{len(updated_sci_list)} science frames matched for this run')
             self._run_reduction(updated_sci_list, save_location, extra_conds, num_cores,
-                                 bkg_box_size, bkg_filter_size, subtract_background=subtract_background)
+                                 bkg_box_size, bkg_filter_size, subtract_background=subtract_background,
+                                 fringe_bands=fringe_bands, fringe_dir=fringe_dir)
 
         if mode in ('modulo', 'wcs'):
             self._run_wcs(save_location, wcs_order, num_cores, wcs_cpulimit, wcs_subprocess_timeout,
@@ -266,7 +272,8 @@ class Pouakai:
         organise_fli_files(num_cores=num_cores)
 
     def _run_reduction(self, updated_sci_list, save_location, extra_conds, num_cores,
-                        bkg_box_size, bkg_filter_size, subtract_background=True):
+                        bkg_box_size, bkg_filter_size, subtract_background=True,
+                        fringe_bands=('i',), fringe_dir=None):
         from joblib import Parallel, delayed
         from tqdm import tqdm
         from .core_reduction import reduction_script
@@ -278,7 +285,8 @@ class Pouakai:
             delayed(reduction_script)(
                 updated_sci_list, idx, save_location, extra_conds,
                 bkg_box_size=bkg_box_size, bkg_filter_size=bkg_filter_size,
-                subtract_background=subtract_background
+                subtract_background=subtract_background,
+                fringe_bands=fringe_bands, fringe_dir=fringe_dir
             )
             for idx in tqdm(range(len(updated_sci_list)), desc='Reducing files')
         )

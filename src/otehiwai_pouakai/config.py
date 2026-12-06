@@ -33,6 +33,7 @@ DEFAULTS = {
     'POUAKAI_CAL_FILES_DIR': 'cal_files',
     'POUAKAI_MASTER_DARK_DIR': 'masters/darks',
     'POUAKAI_MASTER_FLAT_DIR': 'masters/flats',
+    'POUAKAI_MASTER_FRINGE_DIR': 'masters/fringe',
     'POUAKAI_ASTROMETRY_BIN': None,  # Use PATH when unset or empty.
     'PYSYN_CDBS': None,  # Optional external pysynphot reference data.
 }
@@ -93,6 +94,10 @@ def master_dark_dir():
 
 def master_flat_dir():
     return _resolve_dir('POUAKAI_MASTER_FLAT_DIR')
+
+
+def master_fringe_dir():
+    return _resolve_dir('POUAKAI_MASTER_FRINGE_DIR')
 
 
 def pysyn_cdbs_dir():
