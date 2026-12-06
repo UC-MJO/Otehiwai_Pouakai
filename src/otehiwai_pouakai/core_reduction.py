@@ -521,8 +521,9 @@ def calibrating_internal(filename, save_location, skip_known_failures=True,
         _safe_header_set(header, 'ZP_NEFF', cally.zeropoint_results['N_eff'], 'Calibration stars used')
         _safe_header_set(header, 'ZP_SINT', cally.zeropoint_results.get('zp_sint', np.nan),
                          'Intrinsic scatter of the calibration stars (mag)')
-        _safe_header_set(header, 'MAGLIM3', cally.maglim3, '3-sigma magnitude limit')
-        _safe_header_set(header, 'MAGLIM5', cally.maglim5, '5-sigma magnitude limit')
+        _safe_header_set(header, 'MAGLIM3', cally.maglim3, '3-sigma PSF point-source limit (AB)')
+        _safe_header_set(header, 'MAGLIM5', cally.maglim5, '5-sigma PSF point-source limit (AB)')
+        _safe_header_set(header, 'MAGLIM10', getattr(cally, 'maglim10', np.nan), '10-sigma PSF point-source limit (AB)')
 
         ap_corr, ap_corr_err = getattr(cally, 'aperture_correction', (np.nan, np.nan))
         _safe_header_set(header, 'APCORR', ap_corr, 'PSF-to-aperture flux correction factor')

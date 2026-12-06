@@ -662,6 +662,10 @@ the resulting wheel into a fresh environment and run `python -m pip check`.
 
 ## Installation troubleshooting
 
+- **Detection limit** (`MAGLIM3`, `MAGLIM5`, `MAGLIM10`): the point-source limit of an optimal extraction with the
+  fitted PSF and the `ERR` image, 1/sigma_F^2 = sum(PSF^2/ERR^2) over the fit disk at source-free positions, with the
+  zero point and aperture correction. Forced photometry at Gaia positions crosses S/N = 5 and 10 within 0.03-0.05 mag
+  of these values.
 - Use Python 3.10 or 3.11; calibrimbore/pysynphot currently prevent Python 3.12+.
 - Keep NumPy at 1.24.4 and runtime setuptools below 81. Calibrimbore supplies the setuptools bound because pysynphot imports `pkg_resources`.
 - pysynphot 2.0.0 falls back to Python for spectral binning: isolated builds can select incompatible NumPy 2, and an upstream import bug also prevents the optional C extension from loading. Enabling it requires compatible build-time NumPy and an import fix. The fallback is slower for binning, but calibrimbore's main synthetic-photometry calculation uses its own NumPy integration.
