@@ -199,7 +199,7 @@ class cal_photom():
                  epsf_min_snr=None, epsf_min_stars=10, psf_model='gausspoly',
                  psf_widths=(0.5, 1.0, 2.0, 4.0), psf_degrees=(4, 4, 2, 0), psf_spatial_order=1,
                  psf_build_radius_fwhm=2.0, psf_fit_radius_fwhm=1.5, psf_fit_background=False,
-                 psf_position_prior=True, psf_local_bkg_fwhm=None, psf_weights='error', psf_bkg_box_fwhm=None,
+                 psf_position_prior=True, psf_local_bkg_fwhm=None, psf_weights='error', psf_bkg_box_fwhm=8,
                  gaia_release='dr4', refine_wcs=True, wcs_sip_degree=3,
                  catalogue_cache_dir=sky_catalogue.CACHE_DIR):
         '''
@@ -238,9 +238,13 @@ class cal_photom():
             background subtraction.
         psf_bkg_box_fwhm : float or None
             'gausspoly' only: subtract a residual background surface on
-            boxes of this many FWHM (about the PSF model size; sources
-            masked, see _background_surface) before building the model
-            and fitting. None uses the image as reduced (100 px boxes).
+            boxes of this many FWHM (sources masked, see
+            _background_surface) before building the model and fitting.
+            Default 8 (about 38 px on Octans). None uses the image as
+            reduced (100 px boxes), which leaves local sky errors: on
+            J0623 the faint-star scatter is up to 1.2x larger. Fitting
+            the background simultaneously (psf_fit_background) is noisier
+            than this surface for all stars.
         psf_weights : str
             'gausspoly' only: 'error' (default) weights the fit by the
             ERR image; 'model' by the annulus sky variance plus the
