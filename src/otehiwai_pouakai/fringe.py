@@ -65,7 +65,7 @@ def lowpass(image, min_period, taper=1.25):
     return out, np.sqrt(w2 / (ny * nx))
 
 
-def source_mask(data, error, nsig=2.0, npixels=5, dilate=6, edge=20):
+def source_mask(data, error, nsig=2.0, npixels=5, dilate=6, edge=2):
     """Pixels of detected sources (segmentation at `nsig` per-pixel S/N, dilated by `dilate` px) and the edges."""
     from photutils.segmentation import detect_sources
     with np.errstate(divide='ignore', invalid='ignore'):
@@ -79,9 +79,14 @@ def source_mask(data, error, nsig=2.0, npixels=5, dilate=6, edge=20):
 
 
 def frame_residual(data, sky, mask, clip=5.0):
-    """Background-subtracted frame divided by its sky level, masked pixels and > `clip` sigma outliers set to NaN."""
+    """
+    Background-subtracted frame divided by its sky level, masked pixels and > `clip` sigma outliers set to NaN.
+    None if no finite pixel is left.
+    """
     r = data / sky
     bad = mask | ~np.isfinite(r)
+    if np.all(bad):
+        return None
     _, med, std = sigma_clipped_stats(r[~bad], sigma=3)
     r = r - med
     bad |= np.abs(r) > clip * std
@@ -89,17 +94,23 @@ def frame_residual(data, sky, mask, clip=5.0):
     return r.astype(np.float32)
 
 
-def fit_fringe(data, error, template, mask, template_err=None, clip=5.0, n_iter=3):
+def fit_fringe(data, error, template, mask, template_err=None, clip=5.0, n_iter=3, min_pixels=1000):
     """
-    Scale `template` to a background-subtracted frame: data ~ A * template on unmasked pixels, weighted by
+    Scale `template` to a background-subtracted frame: data ~ A * template on unmasked finite pixels, weighted by
     1/error^2 with `clip` sigma rejection. Returns the corrected data, its error (template error scaled by A added
-    in quadrature), A (ADU per unit template) and its error.
+    in quadrature), A (ADU per unit template) and its error. With fewer than `min_pixels` usable pixels the frame is
+    returned unchanged with A = NaN.
     """
     use = ~mask & np.isfinite(template) & np.isfinite(data) & np.isfinite(error) & (error > 0)
+    if np.sum(use) < min_pixels:
+        return data, error, np.nan, np.nan
     d, t, w = data[use], template[use], 1.0 / error[use] ** 2
     keep = np.ones(d.size, bool)
     for _ in range(n_iter):
-        amp = np.sum(w[keep] * d[keep] * t[keep]) / np.sum(w[keep] * t[keep] ** 2)
+        den = np.sum(w[keep] * t[keep] ** 2)
+        if np.sum(keep) < min_pixels or not den > 0:
+            return data, error, np.nan, np.nan
+        amp = np.sum(w[keep] * d[keep] * t[keep]) / den
         keep = np.abs(d - amp * t) < clip * error[use]
     amp_err = 1.0 / np.sqrt(np.sum(w[keep] * t[keep] ** 2))
     model = np.where(np.isfinite(template), amp * template, 0.0)
@@ -128,7 +139,11 @@ def build_template(paths, out_path, min_period=12.0, n_iter=2, mask_nsig=2.0, ma
             logger.warning(f'{p}: no positive REDSKY, skipped')
             continue
         mask = source_mask(data, err, nsig=mask_nsig, dilate=mask_dilate)
-        res.append(frame_residual(data, sky, mask, clip=clip))
+        r = frame_residual(data, sky, mask, clip=clip)
+        if r is None:
+            logger.warning(f'{p}: no finite sky pixels, skipped')
+            continue
+        res.append(r)
         names.append(os.path.basename(p))
     if len(res) < min_frames:
         raise ValueError(f'{len(res)} usable frames, need at least {min_frames}')
@@ -140,7 +155,9 @@ def build_template(paths, out_path, min_period=12.0, n_iter=2, mask_nsig=2.0, ma
         ok = np.isfinite(tmpl)
         for i in range(len(cube)):
             m = ok & np.isfinite(cube[i])
-            amps[i] = np.sum(cube[i][m] * tmpl[m]) / np.sum(tmpl[m] ** 2)
+            amps[i] = np.sum(cube[i][m] * tmpl[m]) / np.sum(tmpl[m] ** 2) if np.any(m) else np.nan
+        amps /= np.nanmedian(amps)
+        amps[~np.isfinite(amps)] = 1.0
         tmpl = np.nanmedian(cube / amps[:, None, None].astype(np.float32), axis=0)
     scaled = cube / amps[:, None, None].astype(np.float32)
     n = np.sum(np.isfinite(scaled), axis=0)

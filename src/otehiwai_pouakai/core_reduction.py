@@ -177,6 +177,9 @@ def reduction_script(updated_sci_list, i, save_location,
             elif tmpl.shape != reduced_data.shape:
                 logger.warning(f'{i} {sci_file}: fringe template shape {tmpl.shape} != frame {reduced_data.shape}')
                 fringe_file = 'none'
+            elif not np.isfinite(np.nanmedian(background)) or np.nanmedian(background) <= 0:
+                logger.warning(f'{i} {sci_file}: no finite positive sky; fringe not fitted')
+                fringe_file = 'none'
             else:
                 sky = float(np.nanmedian(background))
                 resid = reduced_data - background
@@ -185,13 +188,17 @@ def reduction_script(updated_sci_list, i, save_location,
                 corrected, fringe_err, fringe_amp, fringe_amp_err = fit_fringe(
                     resid, fit_err, tmpl * sky, mask,
                     template_err=None if tmpl_err is None else tmpl_err * sky)
-                reduced_data = reduced_data - (resid - corrected)
-                if error_data is not None:
-                    error_data = fringe_err
-                background, background_rms = determine_background(
-                    reduced_data, box_size=bkg_box_size, filter_size=bkg_filter_size,
-                    plot=False, testing_plot=False, verbose=False,
-                )
+                if not np.isfinite(fringe_amp):
+                    logger.warning(f'{i} {sci_file}: too few usable pixels; fringe not fitted')
+                    fringe_file = 'none'
+                else:
+                    reduced_data = reduced_data - (resid - corrected)
+                    if error_data is not None:
+                        error_data = fringe_err
+                    background, background_rms = determine_background(
+                        reduced_data, box_size=bkg_box_size, filter_size=bkg_filter_size,
+                        plot=False, testing_plot=False, verbose=False,
+                    )
 
         if subtract_background:
             reduced_data -= background
@@ -217,6 +224,14 @@ def reduction_script(updated_sci_list, i, save_location,
         background = np.full_like(reduced_data, median)
         reduced_data -= median
 
+    sky_level = float(np.nanmedian(background)) if np.any(np.isfinite(background)) else np.nan
+    if not np.isfinite(sky_level):
+        reason = 'no finite sky background (frame has no finite pixels after dark and flat)'
+        logger.error(f'{i} {sci_file}: {reason}')
+        record_failure(save_location, _STAGE_REDUCTION, sci_file, reason)
+        _manifest.record_stage(save_location, _STAGE_REDUCTION, 'failed', input_path=sci_file, reason=reason)
+        return None
+
     sci_header['DATERED'] = Time.now().isot
     sci_header['BUNIT'] = ('adu', 'Pixel units')
     if error_data is not None:
@@ -229,7 +244,7 @@ def reduction_script(updated_sci_list, i, save_location,
     sci_header['REDPIPE'] = ('reduction_script', 'Reduction pipeline script')
     sci_header['REDBKG'] = ('determine_background', 'Background pipeline script')
     sci_header['REDBKGST'] = (bkg_status, 'Background estimation status')
-    sci_header['REDSKY'] = (float(np.nanmedian(background)), 'Median background level')
+    sci_header['REDSKY'] = (sky_level, 'Median background level')
     if band in fringe_bands:
         sci_header['FRINGE'] = (os.path.basename(fringe_file), 'Master fringe template subtracted')
         _safe_header_set(sci_header, 'FRNGAMP', fringe_amp, 'Fringe amplitude relative to the template')
