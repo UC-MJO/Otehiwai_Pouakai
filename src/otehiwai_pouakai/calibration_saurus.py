@@ -199,7 +199,8 @@ class cal_photom():
                  epsf_min_snr=None, epsf_min_stars=10, psf_model='gausspoly',
                  psf_widths=(0.5, 1.0, 2.0, 4.0), psf_degrees=(4, 4, 2, 0), psf_spatial_order=1,
                  psf_build_radius_fwhm=2.0, psf_fit_radius_fwhm=1.5, psf_fit_background=False,
-                 psf_position_prior=True, psf_local_bkg_fwhm=None, psf_weights='error', gaia_release='dr4', refine_wcs=True, wcs_sip_degree=3,
+                 psf_position_prior=True, psf_local_bkg_fwhm=None, psf_weights='error', psf_bkg_box_fwhm=None,
+                 gaia_release='dr4', refine_wcs=True, wcs_sip_degree=3,
                  catalogue_cache_dir=sky_catalogue.CACHE_DIR):
         '''
         Parameters
@@ -232,6 +233,11 @@ class cal_photom():
             local background before the fit, as the aperture photometry
             does (4, 6 FWHM there). None relies on the image's global
             background subtraction.
+        psf_bkg_box_fwhm : float or None
+            'gausspoly' only: subtract a residual background surface on
+            boxes of this many FWHM (about the PSF model size; sources
+            masked, see _background_surface) before building the model
+            and fitting. None uses the image as reduced (100 px boxes).
         psf_weights : str
             'gausspoly' only: 'error' (default) weights the fit by the
             ERR image; 'model' by the annulus sky variance plus the
@@ -442,6 +448,8 @@ class cal_photom():
         self.psf_position_prior = bool(psf_position_prior)
         self.psf_local_bkg_fwhm = None if psf_local_bkg_fwhm is None else tuple(psf_local_bkg_fwhm)
         self.psf_weights = psf_weights
+        self.psf_bkg_box_fwhm = psf_bkg_box_fwhm
+        self.psf_bkg_surface_rms = None
         self.gaia_release = gaia_release
         self.refine_wcs = bool(refine_wcs)
         self.wcs_sip_degree = int(wcs_sip_degree)
@@ -1278,18 +1286,23 @@ class cal_photom():
         flux_fit, flux_err, chi2nu."""
         fwhm = self.measured_fwhm_px
         err = self.error if self.error is not None else np.full(self.data.shape, float(self.background_rms))
+        data = self.data
+        if self.psf_bkg_box_fwhm is not None:
+            bmap = self._background_surface(self.psf_bkg_box_fwhm)
+            self.psf_bkg_surface_rms = float(np.nanstd(bmap))
+            data = self.data - bmap
         xs, ys = np.asarray(self.sources['x'], float), np.asarray(self.sources['y'], float)
-        f_all = do_aperture_photometry(self.data, np.column_stack((xs, ys)), fwhm=fwhm,
+        f_all = do_aperture_photometry(data, np.column_stack((xs, ys)), fwhm=fwhm,
                                        redflat_systematic=self.redflat_systematic, error=self.error)[0]
         px, py = np.asarray(psf_stars['x'], float), np.asarray(psf_stars['y'], float)
-        pf = do_aperture_photometry(self.data, np.column_stack((px, py)), fwhm=fwhm,
+        pf = do_aperture_photometry(data, np.column_stack((px, py)), fwhm=fwhm,
                                     redflat_systematic=self.redflat_systematic, error=self.error)[0]
         cat = {}
         if self.psf_position_prior and 'x_cat' in self.sources.colnames:
             cat = dict(x_cat=np.asarray(self.sources['x_cat'], float), y_cat=np.asarray(self.sources['y_cat'], float),
                        psf_x_cat=np.asarray(psf_stars['x_cat'], float), psf_y_cat=np.asarray(psf_stars['y_cat'], float))
         psf, out = analytic_psf.build_and_fit(
-            self.data, err, px, py, pf, xs, ys, f_all, fwhm, widths=self.psf_widths, degrees=self.psf_degrees,
+            data, err, px, py, pf, xs, ys, f_all, fwhm, widths=self.psf_widths, degrees=self.psf_degrees,
             spatial_order=self.psf_spatial_order, build_radius_fwhm=self.psf_build_radius_fwhm,
             fit_radius_fwhm=self.psf_fit_radius_fwhm, background=self.psf_fit_background,
             local_bkg_fwhm=self.psf_local_bkg_fwhm, model_weights=self.psf_weights == 'model',
@@ -1301,6 +1314,23 @@ class cal_photom():
                         f'model offset ({psf.wcs_offset[0]:.3f}, {psf.wcs_offset[1]:.3f}) px')
         ok = np.isfinite(out['x_fit']) & np.isfinite(out['y_fit']) & np.isfinite(out['flux_fit'])
         return out[ok].reset_index(drop=True)
+
+    def _background_surface(self, box_fwhm, mask_sigma=2.0, dilate_fwhm=1.0, exclude_percentile=50.0):
+        """Residual background surface of the (already sky-subtracted) image on boxes of `box_fwhm` FWHM: photutils
+        Background2D with sigma-clipped medians and a 3x3 box filter, sources above `mask_sigma` x the background rms
+        masked and grown by `dilate_fwhm` FWHM; boxes more than `exclude_percentile` % masked are interpolated."""
+        from photutils.segmentation import detect_sources
+        from photutils.background import Background2D, MedianBackground
+        from photutils.utils import circular_footprint
+        fwhm = self.measured_fwhm_px
+        mask = ~np.isfinite(self.data)
+        segm = detect_sources(np.where(mask, 0, self.data), mask_sigma * float(self.background_rms), npixels=5)
+        if segm is not None:
+            mask |= segm.make_source_mask(footprint=circular_footprint(max(1, int(round(dilate_fwhm * fwhm)))))
+        box = max(int(round(box_fwhm * fwhm)), 5)
+        bkg = Background2D(self.data, box, mask=mask, filter_size=(3, 3), exclude_percentile=exclude_percentile,
+                           bkg_estimator=MedianBackground())
+        return bkg.background
 
     def _estimate_mag(self, ra, dec, extinction_radius=0.2, match_radius=5 / 60**2):
         """calibrimbore estimate_mag with the catalogue magnitudes and the stellar-locus extinction taken from one
