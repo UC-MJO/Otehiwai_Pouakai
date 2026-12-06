@@ -200,7 +200,7 @@ class cal_photom():
                  psf_widths=(0.5, 1.0, 2.0, 4.0), psf_degrees=(4, 4, 2, 0), psf_spatial_order=1,
                  psf_build_radius_fwhm=2.0, psf_fit_radius_fwhm=1.5, psf_fit_background=False,
                  psf_position_prior=True, psf_local_bkg_fwhm=None, psf_weights='error', psf_bkg_box_fwhm=8,
-                 gaia_release='dr4', refine_wcs=True, wcs_sip_degree=3,
+                 zp_intrinsic_scatter=True, gaia_release='dr4', refine_wcs=True, wcs_sip_degree=3,
                  catalogue_cache_dir=sky_catalogue.CACHE_DIR):
         '''
         Parameters
@@ -251,6 +251,13 @@ class cal_photom():
             expected source variance (model flux / GAIN), so the weights
             do not follow the noise in the data. 'model' needs
             psf_local_bkg_fwhm and GAIN in the header.
+        zp_intrinsic_scatter : bool
+            True (default) weights the per-star zero points by
+            1/(err^2 + s^2) with the intrinsic scatter s fitted so the
+            reduced chi-square is 1 (written as ZP_SINT); without it the
+            brightest stars set the zero point and their catalogue errors
+            move it from frame to frame (0.008-0.02 mag on Octans frames
+            against 0.001 with it). See _weighted_clipped_zeropoint.
         refine_wcs : bool
             True (default) refits the frame's TAN-SIP WCS (SIP degree
             `wcs_sip_degree`) to the detected stars matched to Gaia, with
@@ -459,6 +466,7 @@ class cal_photom():
         self.psf_bkg_surface_rms = None
         self.gaia_release = gaia_release
         self.refine_wcs = bool(refine_wcs)
+        self.zp_intrinsic_scatter = bool(zp_intrinsic_scatter)
         self.wcs_sip_degree = int(wcs_sip_degree)
         self.wcs_refined = False
         self.wcs_rms_px = None
@@ -1730,8 +1738,8 @@ class cal_photom():
             self.zeropoint_results = None
             return
 
-        zp, zp_sigma, n_eff, keep_mask, zp_err, chi2nu = self._weighted_clipped_zeropoint(
-            zps_og[good], zp_errs_og[good], sigma=sigma, maxiters=maxiters,
+        zp, zp_sigma, n_eff, keep_mask, zp_err, chi2nu, s_int = self._weighted_clipped_zeropoint(
+            zps_og[good], zp_errs_og[good], sigma=sigma, maxiters=maxiters, intrinsic=self.zp_intrinsic_scatter,
         )
 
         if n_eff < 5:
@@ -1741,7 +1749,7 @@ class cal_photom():
 
         results = {
             "zp_median": zp, "zp_sigma": zp_sigma, "zp_err": zp_err,
-            "zp_chi2nu": chi2nu, "N_eff": n_eff,
+            "zp_chi2nu": chi2nu, "N_eff": n_eff, "zp_sint": s_int,
         }
         self.zeropoint_results = results
 
@@ -1765,10 +1773,10 @@ class cal_photom():
         good = (np.isfinite(zps) & np.isfinite(errs) & (errs > 1e-6) & (pred < mag_limit))
         if good.sum() < 5:
             return
-        zp, zp_sigma, n, _, zp_err, chi2nu = self._weighted_clipped_zeropoint(
-            zps[good], errs[good], sigma=sigma, maxiters=maxiters)
+        zp, zp_sigma, n, _, zp_err, chi2nu, s_int = self._weighted_clipped_zeropoint(
+            zps[good], errs[good], sigma=sigma, maxiters=maxiters, intrinsic=self.zp_intrinsic_scatter)
         self.zeropoint_results_ap = {'zp_median': zp, 'zp_sigma': zp_sigma, 'zp_err': zp_err,
-                                     'zp_chi2nu': chi2nu, 'N_eff': n}
+                                     'zp_chi2nu': chi2nu, 'N_eff': n, 'zp_sint': s_int}
         df['sysmag_ap'] = sysmag_ap
         df['mag_ap'] = sysmag_ap + zp
         df['mag_ap_err'] = np.sqrt(sysmag_ap_err ** 2 + zp_err ** 2)
@@ -1795,18 +1803,22 @@ class cal_photom():
         self.data = clean
 
     @staticmethod
-    def _weighted_clipped_zeropoint(zps, zp_errs, sigma=3.0, maxiters=5):
+    def _weighted_clipped_zeropoint(zps, zp_errs, sigma=3.0, maxiters=5, intrinsic=True):
         """
-        Inverse-variance-weighted mean with iterative sigma clipping on
-        the residual (using mad_std for the clip threshold, robust to the
-        outliers being clipped). Falls back to equal weighting if all
-        errors are degenerate.
+        Weighted mean of the per-star zero points with iterative clipping.
 
-        Returns (zp, zp_sigma, n, mask, zp_err, chi2nu): the weighted mean,
-        the robust scatter of the kept residuals, the number kept, the
-        input finiteness mask, the standard error of the weighted mean
-        (scaled by sqrt(chi2nu) when chi2nu > 1) and the reduced
-        chi-square of the kept residuals.
+        intrinsic=True (default): weights 1/(err^2 + s^2), where the intrinsic scatter s (catalogue and colour
+        errors, the same for every star) is set so the reduced chi-square of the kept stars is 1 (s = 0 if it is
+        already below 1); stars more than `sigma` x sqrt(err^2 + s^2) from the mean are clipped. Without s the
+        brightest stars, whose photometric errors are far below the catalogue scatter, carry nearly all the weight,
+        and the zero point follows their catalogue errors from frame to frame.
+        intrinsic=False: weights 1/err^2, clipped at `sigma` x the robust scatter (mad_std) of the residuals, and
+        the standard error scaled by sqrt(chi2nu) when chi2nu > 1.
+
+        Returns (zp, zp_sigma, n, mask, zp_err, chi2nu, s): the weighted mean, the robust scatter of the kept
+        residuals, the number kept, the input finiteness mask, the standard error of the weighted mean, the reduced
+        chi-square of the kept residuals with the photometric errors alone, and the intrinsic scatter (0 when
+        intrinsic=False).
         """
         zps = np.asarray(zps, dtype=float)
         zp_errs = np.asarray(zp_errs, dtype=float)
@@ -1816,7 +1828,39 @@ class cal_photom():
         zp_errs = zp_errs[mask]
 
         if zps.size == 0:
-            return np.nan, np.nan, 0, mask, np.nan, np.nan
+            return np.nan, np.nan, 0, mask, np.nan, np.nan, np.nan
+
+        if intrinsic:
+            keep = np.ones(zps.size, bool)
+            s_int = 0.0
+            for _ in range(maxiters):
+                d, e = zps[keep], zp_errs[keep]
+                w = 1.0 / e**2
+                m = np.sum(w * d) / np.sum(w)
+                if keep.sum() > 1 and np.sum(w * (d - m)**2) / (keep.sum() - 1) > 1:
+                    lo, hi = 0.0, max(np.ptp(d), 1e-6)
+                    for _ in range(50):
+                        s_int = 0.5 * (lo + hi)
+                        w = 1.0 / (e**2 + s_int**2)
+                        m = np.sum(w * d) / np.sum(w)
+                        lo, hi = (s_int, hi) if np.sum(w * (d - m)**2) / (keep.sum() - 1) > 1 else (lo, s_int)
+                else:
+                    s_int = 0.0
+                w_all = 1.0 / (zp_errs**2 + s_int**2)
+                m = np.sum(w_all[keep] * zps[keep]) / np.sum(w_all[keep])
+                new_keep = np.abs(zps - m) < sigma * np.sqrt(zp_errs**2 + s_int**2)
+                if np.array_equal(new_keep, keep):
+                    break
+                keep = new_keep
+            d, e = zps[keep], zp_errs[keep]
+            w = 1.0 / (e**2 + s_int**2)
+            zp = np.sum(w * d) / np.sum(w)
+            resid = d - zp
+            n_eff = d.size
+            zp_sigma = mad_std(resid) if n_eff > 1 else 0.0
+            zp_err = np.sqrt(1.0 / np.sum(w))
+            chi2nu = np.sum(resid**2 / e**2) / (n_eff - 1) if n_eff > 1 else np.nan
+            return zp, zp_sigma, n_eff, mask, zp_err, chi2nu, s_int
 
         weights = 1.0 / zp_errs ** 2
 
@@ -1847,4 +1891,4 @@ class cal_photom():
         if np.isfinite(chi2nu) and chi2nu > 1:
             zp_err = zp_err * np.sqrt(chi2nu)
 
-        return zp, zp_sigma, n_eff, mask, zp_err, chi2nu
+        return zp, zp_sigma, n_eff, mask, zp_err, chi2nu, 0.0

@@ -465,6 +465,8 @@ def calibrating_internal(filename, save_location, skip_known_failures=True,
         _safe_header_set(header, 'ZP_CHI2', cally.zeropoint_results['zp_chi2nu'],
                           'Reduced chi-square of calibration-star zeropoints')
         _safe_header_set(header, 'ZP_NEFF', cally.zeropoint_results['N_eff'], 'Calibration stars used')
+        _safe_header_set(header, 'ZP_SINT', cally.zeropoint_results.get('zp_sint', np.nan),
+                         'Intrinsic scatter of the calibration stars (mag)')
         _safe_header_set(header, 'MAGLIM3', cally.maglim3, '3-sigma magnitude limit')
         _safe_header_set(header, 'MAGLIM5', cally.maglim5, '5-sigma magnitude limit')
 
