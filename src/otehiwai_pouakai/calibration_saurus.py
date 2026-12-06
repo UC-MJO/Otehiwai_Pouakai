@@ -941,11 +941,11 @@ class cal_photom():
             for _ in range(n_iter):
                 w = fit_wcs_from_points((sx[si][use], sy[si][use]), world[use], proj_point='center',
                                         projection='TAN', sip_degree=self.wcs_sip_degree)
-                px, py = w.all_world2pix(ra[gi], dec[gi], 0)
+                px, py = w.all_world2pix(ra[gi], dec[gi], 0, quiet=True)
                 both = np.concatenate([use, use])
                 sig = 1.4826 * np.median(np.abs(np.concatenate([px - sx[si], py - sy[si]])[both]))
                 use = (np.abs(px - sx[si]) < clip * sig) & (np.abs(py - sy[si]) < clip * sig)
-            gx, gy = w.all_world2pix(ra, dec, 0)
+            gx, gy = w.all_world2pix(ra, dec, 0, quiet=True)
         if w is None:
             return
         self.wcs = w
@@ -1221,7 +1221,7 @@ class cal_photom():
         tab['ra'] = c_img.ra.deg
         tab['dec'] = c_img.dec.deg
 
-        x, y = self.wcs.all_world2pix(tab['ra'].values, tab['dec'].values, 0)
+        x, y = self.wcs.all_world2pix(tab["ra"].values, tab["dec"].values, 0, quiet=True)
         tab['x'] = x
         tab['y'] = y
 
