@@ -16,6 +16,23 @@ def _gauss_moment(n):
     return np.sqrt(2 * np.pi) * np.prod(np.arange(n - 1, 0, -2, dtype=float))
 
 
+def _bkg_order(background):
+    """Polynomial order of a fitted background: None/False none (-1), True a constant (0), an int that order."""
+    if background is None or background is False:
+        return -1
+    if background is True:
+        return 0
+    return int(background)
+
+
+def _bkg_terms(u, v, radius, order):
+    """Background surface terms (u/radius)^i (v/radius)^j, i + j <= order: array (n_terms, n_pix)."""
+    if order < 0:
+        return np.empty((0, np.size(u)))
+    us, vs = u / radius, v / radius
+    return np.array([us**i * vs**j for i in range(order + 1) for j in range(order + 1 - i)])
+
+
 class GaussPolyPSF:
     """
     PSF(u, v; X, Y) = sum_k sum_{i+j<=d_k} c_kij(X, Y) (u/s_k)^i (v/s_k)^j exp(-(u^2+v^2)/(2 s_k^2)), normalised to
@@ -70,11 +87,14 @@ class GaussPolyPSF:
     def evaluate(self, u, v, X, Y):
         return self.coefficients(X, Y) @ self.basis(u, v)
 
-    def fit(self, data, error, x, y, flux, radius, clip=5.0, mask=None):
+    def fit(self, data, error, x, y, flux, radius, clip=5.0, mask=None, background=None):
         """
         Fit the coefficients to stars at (x, y) with fluxes `flux` (any common scale), using the pixels within
-        `radius` of each star, weighted by `error`; one pass of `clip`-sigma pixel rejection.
+        `radius` of each star, weighted by `error`; one pass of `clip`-sigma pixel rejection. `background` (see
+        _bkg_order) fits a polynomial background surface for each star simultaneously with the model; it is
+        removed exactly by projecting each star's rows onto the complement of its background terms.
         """
+        bo = _bkg_order(background)
         rows, targets = [], []
         for xc, yc, f in zip(x, y, flux):
             pix = _stamp(data, error, xc, yc, radius, mask)
@@ -83,8 +103,14 @@ class GaussPolyPSF:
             xx, yy, d, e = pix
             b = self.basis(xx - xc, yy - yc)
             sp = self.spatial(xc, yc)
-            rows.append((f / e)[:, None] * np.einsum('l,mp->plm', sp, b).reshape(len(d), -1))
-            targets.append(d / e)
+            An = (f / e)[:, None] * np.einsum('l,mp->plm', sp, b).reshape(len(d), -1)
+            tn = d / e
+            if bo >= 0:
+                Q = np.linalg.qr((_bkg_terms(xx - xc, yy - yc, radius, bo) / e).T)[0]
+                An = An - Q @ (Q.T @ An)
+                tn = tn - Q @ (Q.T @ tn)
+            rows.append(An)
+            targets.append(tn)
         A, t = np.vstack(rows), np.concatenate(targets)
         sol = np.linalg.lstsq(A, t, rcond=None)[0]
         r = t - A @ sol
@@ -134,10 +160,11 @@ def local_background(data, error, xc, yc, r_in, r_out, clip=3.0):
     return float(np.median(d)), float(np.median(e)**2)
 
 
-def fit_star(data, error, psf, xc, yc, flux0, radius, mask=None, background=False, prior=None, bkg=0.0,
+def fit_star(data, error, psf, xc, yc, flux0, radius, mask=None, background=None, prior=None, bkg=0.0,
              sky_var=None, gain=None):
     """
-    Weighted least-squares fit of x, y, flux (and a constant background if `background`) of one star with `psf`,
+    Weighted least-squares fit of x, y, flux and, with `background` (see _bkg_order), a polynomial background
+    surface over the fitted disk, simultaneously, of one star with `psf`,
     starting at (xc, yc). `prior` = (x_p, y_p, sigma) adds a Gaussian prior of width sigma pixels on the position
     about (x_p, y_p). `bkg` is subtracted from the data first (a fixed local background). With `sky_var` and `gain`
     the pixels are weighted by the expected variance, sky_var + flux0 * PSF / gain at the starting position, instead
@@ -155,18 +182,21 @@ def fit_star(data, error, psf, xc, yc, flux0, radius, mask=None, background=Fals
         model0 = max(flux0, 0) * (a @ psf.basis(xx - xc, yy - yc))
         e = np.sqrt(sky_var + np.maximum(model0, 0) / gain)
 
+    bo = _bkg_order(background)
+    T = _bkg_terms(xx - xc, yy - yc, radius, bo)
+
     def resid(p):
         m = p[2] * (a @ psf.basis(xx - p[0], yy - p[1]))
-        if background:
-            m = m + p[3]
+        if len(T):
+            m = m + p[3:] @ T
         r = (d - m) / e
         if prior is not None:
             r = np.concatenate([r, [(p[0] - prior[0]) / prior[2], (p[1] - prior[1]) / prior[2]]])
         return r
 
-    p0 = [xc, yc, flux0 if flux0 > 0 else np.sum(d)] + ([0.0] if background else [])
+    p0 = [xc, yc, flux0 if flux0 > 0 else np.sum(d)] + [0.0] * len(T)
     try:
-        res = least_squares(resid, p0, method='lm', x_scale=[1, 1, max(abs(p0[2]), 1.0)] + ([1.0] if background else []))
+        res = least_squares(resid, p0, method='lm', x_scale=[1, 1, max(abs(p0[2]), 1.0)] + [1.0] * len(T))
     except Exception:
         return (np.nan,) * 6
     J = res.jac
@@ -181,8 +211,8 @@ def fit_star(data, error, psf, xc, yc, flux0, radius, mask=None, background=Fals
 
 def build_and_fit(data, error, psf_x, psf_y, psf_flux, x, y, flux0, fwhm, widths=(0.5, 1.0, 2.0, 4.0),
                   degrees=(4, 4, 2, 0), spatial_order=0, build_radius_fwhm=2.0, fit_radius_fwhm=1.5, n_iter=3,
-                  mask=None, background=False, x_cat=None, y_cat=None, psf_x_cat=None, psf_y_cat=None,
-                  min_wcs_stars=5, local_bkg_fwhm=None, model_weights=False, gain=None):
+                  mask=None, background=None, x_cat=None, y_cat=None, psf_x_cat=None, psf_y_cat=None,
+                  min_wcs_stars=5, local_bkg_fwhm=None, model_weights=False, gain=None, build_background=None):
     """
     Build a GaussPolyPSF from the stars at (psf_x, psf_y) and fit every star at (x, y) with it.
 
@@ -196,6 +226,8 @@ def build_and_fit(data, error, psf_x, psf_y, psf_flux, x, y, flux0, fwhm, widths
     positions (both axes pooled). The offset and width are stored as psf.wcs_offset and psf.wcs_sigma (None without
     catalogue positions or with fewer than `min_wcs_stars` model stars).
 
+    `background` and `build_background` (see _bkg_order) fit a polynomial background surface simultaneously with
+    each star (over the fit radius) and with the model stars while the model is built (over the build radius).
     `local_bkg_fwhm` = (inner, outer) subtracts each star's sigma-clipped annulus median (radii in FWHM) as a fixed
     background before the fits; `model_weights` (needs `gain`, e-/ADU) weights the star fits by the annulus sky
     variance plus the expected source variance instead of the error image.
@@ -208,16 +240,17 @@ def build_and_fit(data, error, psf_x, psf_y, psf_flux, x, y, flux0, fwhm, widths
                        norm_radius=build_radius_fwhm * fwhm)
     bx, by, bf = np.array(psf_x, float), np.array(psf_y, float), np.array(psf_flux, float)
     for it in range(n_iter):
-        psf.fit(data, error, bx, by, bf, build_radius_fwhm * fwhm, mask=mask)
+        psf.fit(data, error, bx, by, bf, build_radius_fwhm * fwhm, mask=mask, background=build_background)
         if it < n_iter - 1:
-            fits = [fit_star(data, error, psf, *p, build_radius_fwhm * fwhm, mask=mask) for p in zip(bx, by, bf)]
+            fits = [fit_star(data, error, psf, *p, build_radius_fwhm * fwhm, mask=mask, background=build_background)
+                    for p in zip(bx, by, bf)]
             fx, fy, ff = (np.array([f[i] for f in fits]) for i in range(3))
             ok = np.isfinite(fx) & np.isfinite(ff) & (ff > 0) & (np.hypot(fx - bx, fy - by) < 1.5)
             bx, by, bf = fx[ok], fy[ok], ff[ok]
     psf.wcs_offset, psf.wcs_sigma = None, None
     priors = [None] * len(x)
     if x_cat is not None and psf_x_cat is not None:
-        fits = [fit_star(data, error, psf, *p, build_radius_fwhm * fwhm, mask=mask)
+        fits = [fit_star(data, error, psf, *p, build_radius_fwhm * fwhm, mask=mask, background=build_background)
                 for p in zip(psf_x, psf_y, psf_flux)]
         dx = np.array([f[0] for f in fits]) - np.asarray(psf_x_cat, float)
         dy = np.array([f[1] for f in fits]) - np.asarray(psf_y_cat, float)

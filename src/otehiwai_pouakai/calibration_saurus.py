@@ -219,9 +219,12 @@ class cal_photom():
             HOTPANTS kernel basis), coefficients varying as a polynomial of
             order `psf_spatial_order` over the detector, built from the
             stars `epsf_min_snr` selects within `psf_build_radius_fwhm`
-            FWHM and fitted to each star (x, y, flux, and a constant
-            background if `psf_fit_background`) within
-            `psf_fit_radius_fwhm` FWHM, weighted by the error image. The
+            FWHM and fitted to each star (x, y, flux) within
+            `psf_fit_radius_fwhm` FWHM, weighted by the error image.
+            `psf_fit_background` (False none, True a constant, an int a
+            polynomial surface of that order) fits a background over each
+            star's disk simultaneously with the PSF, in the model build
+            and in every star fit. The
             ePSF options (epsf_size, psf_fit_shape, psf_localbkg_radii,
             spatial_psf_grid, psf_iterative) apply to 'epsf' only. 'epsf':
             photutils ePSF on a pixel grid; on Octans frames its flux scale
@@ -444,7 +447,7 @@ class cal_photom():
         self.psf_spatial_order = int(psf_spatial_order)
         self.psf_build_radius_fwhm = float(psf_build_radius_fwhm)
         self.psf_fit_radius_fwhm = float(psf_fit_radius_fwhm)
-        self.psf_fit_background = bool(psf_fit_background)
+        self.psf_fit_background = psf_fit_background
         self.psf_position_prior = bool(psf_position_prior)
         self.psf_local_bkg_fwhm = None if psf_local_bkg_fwhm is None else tuple(psf_local_bkg_fwhm)
         self.psf_weights = psf_weights
@@ -1305,6 +1308,7 @@ class cal_photom():
             data, err, px, py, pf, xs, ys, f_all, fwhm, widths=self.psf_widths, degrees=self.psf_degrees,
             spatial_order=self.psf_spatial_order, build_radius_fwhm=self.psf_build_radius_fwhm,
             fit_radius_fwhm=self.psf_fit_radius_fwhm, background=self.psf_fit_background,
+            build_background=self.psf_fit_background,
             local_bkg_fwhm=self.psf_local_bkg_fwhm, model_weights=self.psf_weights == 'model',
             gain=self.header.get('GAIN'), **cat)
         self.analytic_psf = psf
