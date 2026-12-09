@@ -553,6 +553,10 @@ def calibrating_internal(filename, save_location, skip_known_failures=True,
         if set_bkg is not None:
             _safe_header_set(header, 'SETBKG', set_bkg,
                               'Constant offset added after ZP=25 recast (avoids negative flux)')
+        floor = getattr(cally, 'recast_floor_value', None)
+        if floor is not None:
+            _safe_header_set(header, 'FLOOR', floor,
+                              'Level kept out of the ZP=25 recast and added back unscaled')
 
         redflat_used = getattr(cally, 'redflat_systematic', None)
         header['REDFLUSD'] = (redflat_used is not None,

@@ -1707,6 +1707,7 @@ class cal_photom():
         if self.error is not None:
             self.error = self.error * scale
         self.set_background_value = set_background
+        self.recast_floor_value = float(floor_val)   # added back unscaled: written to the header as FLOOR
         self.recast_newzp = newzp
 
     # ------------------------------------------------------------------
