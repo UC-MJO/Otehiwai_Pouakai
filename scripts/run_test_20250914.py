@@ -89,11 +89,11 @@ from otehiwai_pouakai.pipeline import Pouakai, setup_logging
 from otehiwai_pouakai.matau import get_file_paths
 from otehiwai_pouakai.failure_ledger import load_known_failures, load_all_failures
 
-NUM_CORES = 25
+NUM_CORES = 50
 ORGANISE_GLOB = '/home/phys/astro8/MJArchive/octans/'          # full archive, all subfolders
-# TEST_NIGHT_GLOB = '/home/phys/astro8/MJArchive/octans/20250914/*.fit'  # single night to run
-TEST_NIGHT_GLOB = '/home/phys/astro8/MJArchive/MOA/ALERT/A19*WASP46b-R-[1-9].fit.gz'
-SAVE_LOCATION = '/home/users/tke61/Pouakai_moa_first_test/'      # adjust as needed
+# TEST_NIGHT_GLOB = '/home/phys/astro8/MJArchive/octans/20261116/*.fit'  # single night to run
+TEST_NIGHT_GLOB = '/home/phys/astro8/MJArchive/MOA/ALERT/A19*wasp19b-R-3.fit.gz'
+SAVE_LOCATION = '/home/users/tke61/Pouakai_moa_full_test_wasp19b/'      # adjust as needed
 
 # Calibration matching tolerances -- see calibration_saurus.py docstring.
 # The previous default (match_tol_px=1.0) was tighter than typical
@@ -104,7 +104,7 @@ ISOLATION_RADIUS_PX = 21.0
 
 # Set True to force every stage to re-attempt files that failed in a
 # previous run of this script (e.g. after changing the tolerances above).
-RETRY_KNOWN_FAILURES = True
+RETRY_KNOWN_FAILURES = False
 
 
 def _print_stage_summary(logger, save_location, n_science_input):

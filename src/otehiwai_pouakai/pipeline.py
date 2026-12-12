@@ -252,7 +252,7 @@ class Pouakai:
         if mode in ('modulo', 'wcs'):
             self._run_wcs(save_location, wcs_order, num_cores, wcs_cpulimit, wcs_subprocess_timeout,
                           input_files=wcs_input_files, input_dir=wcs_input_dir, input_glob=wcs_input_glob,
-                          skip_known_failures=skip_known_failures)
+                          skip_known_failures=skip_known_failures, camera=self.camera)
 
         if mode in ('modulo', 'cal'):
             self._run_calibration(save_location, num_cores, match_tol_px, isolation_radius_px,
@@ -304,7 +304,7 @@ class Pouakai:
         self.logger.info(f'--- Stage end: Reduction ({dt:.1f}s) ---')
 
     def _run_wcs(self, save_location, wcs_order, num_cores, cpulimit=300, subprocess_timeout=330,
-                 input_files=None, input_dir=None, input_glob=None, skip_known_failures=True):
+                 input_files=None, input_dir=None, input_glob=None, skip_known_failures=True, camera=None):
         from joblib import Parallel, delayed
         from tqdm import tqdm
         from .wcs_compute import wcs_astrometrynet_local
@@ -317,12 +317,11 @@ class Pouakai:
         )
         self.logger.info(f'--- Stage start: WCS solving ({len(red_files)} candidate frames) ---')
         t0 = time.time()
-
         results = Parallel(n_jobs=num_cores, backend="threading", prefer="threads")(
             delayed(wcs_astrometrynet_local)(
                 save_location, filename, wcs_order,
                 cpulimit=cpulimit, subprocess_timeout=subprocess_timeout,
-                skip_known_failures=skip_known_failures
+                skip_known_failures=skip_known_failures, camera=camera
             )
             for filename in tqdm(red_files, desc='WCS Solving')
         )

@@ -35,6 +35,7 @@ _STAGE_WCS = 'wcs'
 # in turn, falling back to a blind solve if none are present/parseable.
 _RA_KEYS = ['RA', 'OBJCTRA', 'TELRA', 'CRVAL1']
 _DEC_KEYS = ['DEC', 'OBJCTDEC', 'TELDEC', 'CRVAL2']
+_CAMERA_PIX_SCALES = {'moa': [0.5, 0.7], 'bc': [0.7, 0.8]}
 
 
 def _parse_sexagesimal_or_deg(value, is_ra):
@@ -108,7 +109,7 @@ def _get_position_hint(header):
 def wcs_astrometrynet_local(savepath, filename, order=3,
                              search_radius_deg=3.0, cpulimit=300,
                              subprocess_timeout=330, downsample=2,
-                             overwrite=True, skip_known_failures=True):
+                             overwrite=True, skip_known_failures=True, camera=None):
     """
     Calculate the astrometric WCS solution for a reduced FITS frame using
     a local astrometry.net `solve-field` install.
@@ -186,13 +187,12 @@ def wcs_astrometrynet_local(savepath, filename, order=3,
 
     executable, child_env = config.astrometry_command()
     os.makedirs(true_save_path, exist_ok=True)
-
     cmd = [
         executable,
         '--no-plots',
-        '--scale-units', 'arcminwidth',
-        '--scale-low', '24',
-        '--scale-high', '26',
+        '--scale-units', 'arcsecperpix',
+        '--scale-low', str(_CAMERA_PIX_SCALES[camera][0]),
+        '--scale-high', str(_CAMERA_PIX_SCALES[camera][1]),
         '--temp-dir', os.environ.get('TMPDIR', '/tmp'),
         '-o', base_name,
         '--dir', true_save_path,
@@ -200,6 +200,7 @@ def wcs_astrometrynet_local(savepath, filename, order=3,
         '--downsample', str(downsample),
         '--cpulimit', str(cpulimit),
     ]
+
     if overwrite:
         cmd.append('--overwrite')
 

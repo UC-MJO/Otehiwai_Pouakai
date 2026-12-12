@@ -166,9 +166,11 @@ class organise_fli_files():
         resolved_dir = config.raw_archive_dir(self.camera) if all_files_dir is None else all_files_dir
         root = Path(config.require_input_dir(resolved_dir, f'POUAKAI_{self.camera.upper()}_RAW_ARCHIVE_DIR / fli_dir'))
         self.cal_list_path = config.cal_list_dir()
-        
-        files = list(root.rglob("*A19*.fit.gz")) + list(root.rglob("*D259*.fit.gz")) + list(root.rglob("*F66*.fit.gz"))
-        print(len(list(root.rglob("*A19*.fit.gz"))), len(list(root.rglob("*D259*.fit.gz"))), len(list(root.rglob("*F66*.fit.gz"))))
+
+        if camera == 'moa':    
+            files = list(root.rglob("*A19*.fit.gz")) + list(root.rglob("*D259*.fit.gz")) + list(root.rglob("*F66*.fit.gz"))
+        else:
+            files = list(root.rglob('*.fit*'))
         if camera == 'moa':
             mosaics_to_skip = set(root.rglob("*-0.fit.gz"))
             focus_images_to_skip = set(root.rglob("*-99.fit.gz"))
