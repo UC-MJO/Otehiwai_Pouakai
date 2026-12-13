@@ -55,6 +55,8 @@ logger = logging.getLogger(__name__)
 
 from . import config
 
+_DETECTOR_SHAPES = {'moa': 4096, 'bc': 2048}
+
 
 def normalize_readout(readout):
     """
@@ -159,11 +161,8 @@ def _filter_darks(exp_tol=1, dark_delta_t=1, camera=None):
         `master_name` columns added (see `_clustering_darks`).
     """
     initial_df = pd.read_csv(config.catalogue_file(f'{camera}_dark_image_list.csv'))
-
-    if camera == 'bc':
-        shape_mask = initial_df['shape'].values.astype(int) == 2048
-    elif camera == 'moa':
-        shape_mask = initial_df['shape'].values.astype(int) == 4096
+    
+    shape_mask = initial_df['shape'].values.astype(int) == _DETECTOR_SHAPES[camera]
     bad_mask = initial_df['telescope'].values.astype(str) != 'bad'
 
     chip_filtered_df = initial_df[shape_mask & bad_mask].copy()
@@ -232,7 +231,6 @@ def _clustering_darks(chip_filtered_df, delta_t=1, exp_tolerance=1.0, camera=Non
 
             sub = df_ro[df_ro['cluster'] == cl].copy()
             sub['chip'] = chip
-            sub['jd'][sub['jd'] == -999.9] = 2461366.208333
             t_start = sub['jd'].min()
             t_end = sub['jd'].max()
             mean_jd = 0.5 * (t_start + t_end)
@@ -374,8 +372,6 @@ def _master_darks(dark_list, camera):
     entry['exptime'] = np.nanmean(dark_list['exptime'].astype(float))
     entry['readout'] = str(readout_mode)
     entry['jd'] = np.nanmean(dark_list['jd'].astype(float))
-    if entry['jd'] == -999.9:
-        entry['jd'] = 2461366.208333  # TEST VALUES AS FLAT ERROR CAUSED INCORRECT SAVING
     entry['date'] = dark_list['date'].iloc[0]
     entry['nimages'] = len(files)
     entry['shape'] = int(dark_list['shape'].iloc[0])

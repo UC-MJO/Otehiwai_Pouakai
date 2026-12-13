@@ -308,6 +308,8 @@ class cal_photom():
             this ceiling, that's worth checking against
             calibration_diagnostics.py's `--full` trace, as it may mean
             this field needs a different scale.
+        camera : str
+            The camera used to take the obervations being analysed
         '''
         self.file = file
         self.data = data

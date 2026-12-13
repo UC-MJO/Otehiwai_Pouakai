@@ -27,10 +27,10 @@ logger = logging.getLogger(__name__)
 
 from . import config
 
-# Store all the required keys for all known cameras, in same order as _cameras
-_REQUIRED_KEYS = [['IMAGETYP', 'EXPTIME', 'JD', 'DATE-OBS', 'READOUTM'], ['RUN', 'EXPTIME', 'JDSTART', 'DATE-OBS', 'TIME-OBS', ]]
-_CAMERAS = ['bc', 'moa']
+# Store all the required keys for all known cameras
+_REQUIRED_KEYS = {'bc': {'image_type': 'IMAGETYP', 'exp': 'EXPTIME', 'jd': 'JD', 'date': 'DATE-OBS', 'readout': 'READOUTM'}, 'moa': {'run': 'RUN', 'exp': 'EXPTIME', 'jd': 'JDSTART', 'date': 'DATE-OBS', 'time': 'TIME-OBS'}}
 _MOA_IMG_TYPES = {'A': 'science', 'D': 'dark', 'F': 'flat', 'B': 'bias'}
+_IMAGE_SUFFIXES = {'bc': '.fit', 'moa': '.fit.gz'}
 
 def open_and_inspect(file, camera=None):
     """
@@ -62,14 +62,13 @@ def open_and_inspect(file, camera=None):
         with fits.open(file, memmap=False) as hdul:
             header = hdul[0].header
             data = hdul[0].data
-            camera_index = _CAMERAS.index(camera)
 
-            missing = [k for k in _REQUIRED_KEYS[camera_index] if k not in header]
+            missing = [k for k in _REQUIRED_KEYS[camera].values if k not in header]
             if missing:
                 raise KeyError(f'missing header keys: {missing}')
 
             # Do operations that are camera specific
-            if camera_index == 0:  # B&C telescope
+            if camera == 'bc':  # B&C telescope
                 imagetype = header['IMAGETYP'].lower()
                 entry['date'] = header['DATE-OBS'].strip()
                 entry['readout'] = header['READOUTM'].strip()
@@ -78,18 +77,20 @@ def open_and_inspect(file, camera=None):
                 entry['jd'] = header['JD']
                 entry['chip'] = 0
 
-            elif camera_index == 1:  # MOA telescope
+            elif camera == 'moa':  # MOA telescope
                 intended_type = file.split("/")[6][0]
                 image_prefix = header['RUN'].strip()[0]
                 if intended_type == image_prefix:
                     imagetype = _MOA_IMG_TYPES[image_prefix]
                 else:
-                    raise Exception("file found in the wrong folder")
+                    raise Exception(f"File found in the wrong folder, file type is {image_prefix} but found in {intended_type} folder")
                 entry['date'] = header['DATE-OBS'].strip() + 'T' + header['TIME-OBS'].strip()
                 entry['readout'] = 'standard_moa_readout'
                 entry['band'] = camera + '_' + header.get('COLOUR', 'Clear').strip()
                 obj = header.get('FIELD', None)
                 entry['jd'] = header['JDSTART']
+                if entry['jd'] < 0:
+                    raise Exception("Invalid JD, potentially caused by taking after a flat on moa (camera issue)")
                 entry['chip'] = header['CHIP']
                 if int(entry['chip']) in [0, 99]:
                     logger.warning(f'{file}: not an expected chip; check how files are selected')
@@ -167,11 +168,8 @@ class organise_fli_files():
         root = Path(config.require_input_dir(resolved_dir, f'POUAKAI_{self.camera.upper()}_RAW_ARCHIVE_DIR / fli_dir'))
         self.cal_list_path = config.cal_list_dir()
 
-        if camera == 'moa':    
-            files = list(root.rglob("*A19*.fit.gz")) + list(root.rglob("*D259*.fit.gz")) + list(root.rglob("*F66*.fit.gz"))
-        else:
-            files = list(root.rglob('*.fit*'))
-        if camera == 'moa':
+        files = list(root.rglob('*' + _IMAGE_SUFFIXES[self.camera]))
+        if self.camera == 'moa':
             mosaics_to_skip = set(root.rglob("*-0.fit.gz"))
             focus_images_to_skip = set(root.rglob("*-99.fit.gz"))
             files = list(set(files) - mosaics_to_skip - focus_images_to_skip)

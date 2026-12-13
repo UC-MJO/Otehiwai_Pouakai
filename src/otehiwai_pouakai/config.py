@@ -28,8 +28,8 @@ import subprocess
 # POUAKAI_HOME. Its default is relative to the working directory.
 DEFAULTS = {
     'POUAKAI_HOME': 'pouakai_data',
-    'POUAKAI_MOA_RAW_ARCHIVE_DIR': None,  # Required for archive discovery.
-    'POUAKAI_BC_RAW_ARCHIVE_DIR': None,  # Required for archive discovery.
+    'POUAKAI_MOA_RAW_ARCHIVE_DIR': None,  # Required for MOA archive discovery.
+    'POUAKAI_BC_RAW_ARCHIVE_DIR': None,  # Required for B&C archive discovery.
     'POUAKAI_CAL_LIST_DIR': 'cal_lists',
     'POUAKAI_CAL_FILES_DIR': 'cal_files',
     'POUAKAI_MASTER_DARK_DIR': 'masters/darks',

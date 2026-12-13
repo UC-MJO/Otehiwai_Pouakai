@@ -49,6 +49,8 @@ logger = logging.getLogger(__name__)
 
 from . import config
 
+_DETECTOR_SHAPES = {'moa': 4096, 'bc': 2048}
+
 
 def assign_time_blocks(df, delta_t):
     """
@@ -115,12 +117,10 @@ def _filter_flats(exp_tol=1, flat_delta_t=30, dark_delta_t=1, camera=None):
         `master_name` columns added (see `_clustering_flats`).
     """
     initial_df = pd.read_csv(config.catalogue_file(f'{camera}_flat_image_list.csv'))
-
+    shape_mask = initial_df['shape'].values.astype(int) == _DETECTOR_SHAPES[camera]
     if camera == 'bc':
-        shape_mask = initial_df['shape'].values.astype(int) == 2048
         initial_df['chip'] = 0
-    elif camera == 'moa':
-        shape_mask = initial_df['shape'].values.astype(int) == 4096
+
     upper_mask = initial_df['median'].astype(float) >= 10000
     lower_mask = initial_df['median'].astype(float) <= 48000
     bad_mask = initial_df['telescope'].values.astype(str) != 'bad'

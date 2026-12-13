@@ -190,8 +190,8 @@ class Pouakai:
             regardless of where the inputs came from.
         camera : str
             The camera used to take the images, currently only supports images
-            from the FLI camera on the B&C (called as camera='bc'), but support
-            for MOA (camera='moa') is under development
+            from the FLI camera on the B&C (called as camera='bc') and
+            for MOA (camera='moa').
         """
 
         self.logger = logging.getLogger('otehiwai_pouakai.Pouakai')
@@ -261,7 +261,7 @@ class Pouakai:
                                    max_group_size, use_grouping, psf_error_inflation_max_scale,
                                    epsf_sampling_candidates, assess_spatial_variation,
                                    input_files=cal_input_files, input_dir=cal_input_dir,
-                                   input_glob=cal_input_glob, camera=camera)
+                                   input_glob=cal_input_glob, camera=camera, skip_known_failures=skip_known_failures)
 
     # ------------------------------------------------------------------
     # Stage runners
@@ -355,7 +355,8 @@ class Pouakai:
                           psf_error_inflation_max_scale=8.0,
                           epsf_sampling_candidates=(3, 2),
                           assess_spatial_variation=True,
-                          input_files=None, input_dir=None, input_glob=None, camera=None):
+                          input_files=None, input_dir=None, input_glob=None, camera=None,
+                          skip_known_failures=True):
         from joblib import Parallel, delayed
         from tqdm import tqdm
         from .core_reduction import calibrating_internal
@@ -407,7 +408,7 @@ class Pouakai:
                 epsf_sampling_candidates=epsf_sampling_candidates,
                 assess_spatial_variation=assess_spatial_variation,
                 _log_file=log_file, _log_level=level, _console_level=console_level,
-                camera=camera
+                camera=camera, skip_known_failures=skip_known_failures
             )
             for filename in tqdm(wcs_files, desc='Calibrating...')
         )
