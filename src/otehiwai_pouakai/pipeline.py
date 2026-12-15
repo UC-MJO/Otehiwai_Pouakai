@@ -35,6 +35,8 @@ from pathlib import Path
 
 from . import config
 
+_CAMERA_SHAPES = {'bc': 2048, 'moa': 4096}
+
 
 def _resolve_stage_inputs(default_glob, input_files=None, input_dir=None, input_glob=None):
     """
@@ -159,7 +161,8 @@ class Pouakai:
                  epsf_sampling_candidates=(3, 2),
                  assess_spatial_variation=True, subtract_background=True,
                  wcs_input_files=None, wcs_input_dir=None, wcs_input_glob=None,
-                 cal_input_files=None, cal_input_dir=None, cal_input_glob=None):
+                 cal_input_files=None, cal_input_dir=None, cal_input_glob=None,
+                 camera=None, skip_known_failures=True):
         """
         wcs_input_files, wcs_input_dir, wcs_input_glob :
             Override the WCS stage's candidate frame list. By default
@@ -185,6 +188,10 @@ class Pouakai:
             ('modulo', 'cal'). Calibration outputs (cal/, phot_table/,
             zp/) always land under THIS run's `save_location`
             regardless of where the inputs came from.
+        camera : str
+            The camera used to take the images, currently only supports images
+            from the FLI camera on the B&C (called as camera='bc') and
+            for MOA (camera='moa').
         """
 
         self.logger = logging.getLogger('otehiwai_pouakai.Pouakai')
@@ -193,6 +200,11 @@ class Pouakai:
         if mode not in valid_modes:
             raise ValueError(f'mode must be one of {sorted(valid_modes)}, got {mode!r}')
         save_location = config.absolute_path(save_location) + '/'
+
+        valid_cameras = {'moa', 'bc'}
+        if camera not in valid_cameras:
+            raise ValueError(f"Supplied camera isn't currently supported, must be one of {sorted(valid_cameras)}.")
+        self.camera = camera
 
         # Check before archive scans, master building, or reduction can start a
         # long run.
@@ -205,7 +217,7 @@ class Pouakai:
                        'flat_exp_tol': flat_exp_tol,
                        'flat_date_tol': flat_date_tol,
                        'flat_delta_t': flat_delta_t,
-                       'shape': 2048}
+                       'shape': _CAMERA_SHAPES[self.camera]}
 
         if organise_files:
             self._timed_stage('Organising files', self._run_organise, num_cores)
@@ -217,12 +229,12 @@ class Pouakai:
             self._timed_stage('Building master darks', make_master_darks,
                                exp_tol=extra_conds['dark_exp_tol'],
                                dark_delta_t=extra_conds['dark_delta_t'],
-                               num_cores=num_cores)
+                               num_cores=num_cores, camera=self.camera)
             self._timed_stage('Building master flats', make_master_flats,
                                exp_tol=extra_conds['flat_exp_tol'],
                                flat_delta_t=extra_conds['flat_delta_t'],
                                dark_delta_t=extra_conds['dark_date_tol'],
-                               num_cores=num_cores)
+                               num_cores=num_cores, camera=self.camera)
 
         if not run:
             self.logger.info('run=False; stopping after setup/master-building stages')
@@ -231,14 +243,16 @@ class Pouakai:
         if mode in ('modulo', 'red'):
             from .matau import update_df
 
-            updated_sci_list = update_df(files)
+            updated_sci_list = update_df(files, self.camera)
             self.logger.info(f'{len(updated_sci_list)} science frames matched for this run')
             self._run_reduction(updated_sci_list, save_location, extra_conds, num_cores,
-                                 bkg_box_size, bkg_filter_size, subtract_background=subtract_background)
+                                 bkg_box_size, bkg_filter_size, subtract_background=subtract_background, camera=self.camera,
+                                 skip_known_failures=skip_known_failures)
 
         if mode in ('modulo', 'wcs'):
             self._run_wcs(save_location, wcs_order, num_cores, wcs_cpulimit, wcs_subprocess_timeout,
-                          input_files=wcs_input_files, input_dir=wcs_input_dir, input_glob=wcs_input_glob)
+                          input_files=wcs_input_files, input_dir=wcs_input_dir, input_glob=wcs_input_glob,
+                          skip_known_failures=skip_known_failures, camera=self.camera)
 
         if mode in ('modulo', 'cal'):
             self._run_calibration(save_location, num_cores, match_tol_px, isolation_radius_px,
@@ -247,7 +261,7 @@ class Pouakai:
                                    max_group_size, use_grouping, psf_error_inflation_max_scale,
                                    epsf_sampling_candidates, assess_spatial_variation,
                                    input_files=cal_input_files, input_dir=cal_input_dir,
-                                   input_glob=cal_input_glob)
+                                   input_glob=cal_input_glob, camera=camera, skip_known_failures=skip_known_failures)
 
     # ------------------------------------------------------------------
     # Stage runners
@@ -264,10 +278,11 @@ class Pouakai:
     def _run_organise(self, num_cores):
         from .organise_files import organise_fli_files
 
-        organise_fli_files(num_cores=num_cores)
+        organise_fli_files(num_cores=num_cores, camera=self.camera, retry_bad=False)
 
     def _run_reduction(self, updated_sci_list, save_location, extra_conds, num_cores,
-                        bkg_box_size, bkg_filter_size, subtract_background=True):
+                        bkg_box_size, bkg_filter_size, subtract_background=True, camera=None,
+                        skip_known_failures=True):
         from joblib import Parallel, delayed
         from tqdm import tqdm
         from .core_reduction import reduction_script
@@ -279,7 +294,8 @@ class Pouakai:
             delayed(reduction_script)(
                 updated_sci_list, idx, save_location, extra_conds,
                 bkg_box_size=bkg_box_size, bkg_filter_size=bkg_filter_size,
-                subtract_background=subtract_background
+                subtract_background=subtract_background, camera=camera,
+                skip_known_failures=skip_known_failures
             )
             for idx in tqdm(range(len(updated_sci_list)), desc='Reducing files')
         )
@@ -288,7 +304,7 @@ class Pouakai:
         self.logger.info(f'--- Stage end: Reduction ({dt:.1f}s) ---')
 
     def _run_wcs(self, save_location, wcs_order, num_cores, cpulimit=300, subprocess_timeout=330,
-                 input_files=None, input_dir=None, input_glob=None):
+                 input_files=None, input_dir=None, input_glob=None, skip_known_failures=True, camera=None):
         from joblib import Parallel, delayed
         from tqdm import tqdm
         from .wcs_compute import wcs_astrometrynet_local
@@ -301,11 +317,11 @@ class Pouakai:
         )
         self.logger.info(f'--- Stage start: WCS solving ({len(red_files)} candidate frames) ---')
         t0 = time.time()
-
         results = Parallel(n_jobs=num_cores, backend="threading", prefer="threads")(
             delayed(wcs_astrometrynet_local)(
                 save_location, filename, wcs_order,
                 cpulimit=cpulimit, subprocess_timeout=subprocess_timeout,
+                skip_known_failures=skip_known_failures, camera=camera
             )
             for filename in tqdm(red_files, desc='WCS Solving')
         )
@@ -339,7 +355,8 @@ class Pouakai:
                           psf_error_inflation_max_scale=8.0,
                           epsf_sampling_candidates=(3, 2),
                           assess_spatial_variation=True,
-                          input_files=None, input_dir=None, input_glob=None):
+                          input_files=None, input_dir=None, input_glob=None, camera=None,
+                          skip_known_failures=True):
         from joblib import Parallel, delayed
         from tqdm import tqdm
         from .core_reduction import calibrating_internal
@@ -391,6 +408,7 @@ class Pouakai:
                 epsf_sampling_candidates=epsf_sampling_candidates,
                 assess_spatial_variation=assess_spatial_variation,
                 _log_file=log_file, _log_level=level, _console_level=console_level,
+                camera=camera, skip_known_failures=skip_known_failures
             )
             for filename in tqdm(wcs_files, desc='Calibrating...')
         )

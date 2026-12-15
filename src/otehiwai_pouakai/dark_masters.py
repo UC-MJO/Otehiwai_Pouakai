@@ -3,7 +3,7 @@ Master dark frame construction for the B&C reduction pipeline.
 
 Individual dark frames are grouped into calibration "clusters" by
 readout mode, then by proximity in both time (Julian date) and exposure
-time via DBSCAN clustering (see `_clustering_bc_darks`), and each cluster
+time via DBSCAN clustering (see `_clustering_darks`), and each cluster
 is combined into a single master dark via sigma-clipped stacking (see
 `build_master_dark_sigma_clip`). `make_master_darks` is the main entry
 point: it finds clusters not yet represented in the master dark catalog,
@@ -54,6 +54,8 @@ import logging
 logger = logging.getLogger(__name__)
 
 from . import config
+
+_DETECTOR_SHAPES = {'moa': 4096, 'bc': 2048}
 
 
 def normalize_readout(readout):
@@ -139,7 +141,7 @@ def _make_clustering(method, **kwargs):
 
     return method(**kwargs)
 
-def _filter_bc_darks(exp_tol=1, dark_delta_t=1):
+def _filter_darks(exp_tol=1, dark_delta_t=1, camera=None):
     """
     Load the catalog of all recorded dark frames, restrict to usable
     (correct detector shape, not previously flagged bad) frames, and
@@ -148,29 +150,29 @@ def _filter_bc_darks(exp_tol=1, dark_delta_t=1):
     Parameters
     ----------
     exp_tol : float
-        Passed to `_clustering_bc_darks` as `exp_tolerance`.
+        Passed to `_clustering_darks` as `exp_tolerance`.
     dark_delta_t : float
-        Passed to `_clustering_bc_darks` as `delta_t`.
+        Passed to `_clustering_darks` as `delta_t`.
 
     Returns
     -------
     pandas.DataFrame
         Filtered, clustered dark frame catalog with `cluster` and
-        `master_name` columns added (see `_clustering_bc_darks`).
+        `master_name` columns added (see `_clustering_darks`).
     """
-    initial_df = pd.read_csv(config.catalogue_file('bc_dark_image_list.csv'))
-
-    shape_mask = initial_df['shape'].values.astype(int) == 2048
+    initial_df = pd.read_csv(config.catalogue_file(f'{camera}_dark_image_list.csv'))
+    
+    shape_mask = initial_df['shape'].values.astype(int) == _DETECTOR_SHAPES[camera]
     bad_mask = initial_df['telescope'].values.astype(str) != 'bad'
 
     chip_filtered_df = initial_df[shape_mask & bad_mask].copy()
     print(f"Number of darks after shape filtering: {len(chip_filtered_df)}")
 
-    chip_filtered_df = _clustering_bc_darks(chip_filtered_df, delta_t=dark_delta_t, exp_tolerance=exp_tol)
+    chip_filtered_df = _clustering_darks(chip_filtered_df, delta_t=dark_delta_t, exp_tolerance=exp_tol, camera=camera)
 
     return chip_filtered_df
 
-def _clustering_bc_darks(chip_filtered_df, delta_t=1, exp_tolerance=1.0):
+def _clustering_darks(chip_filtered_df, delta_t=1, exp_tolerance=1.0, camera=None):
     """
     Group dark frames into calibration clusters, separately for each
     readout mode, using DBSCAN in (JD, exposure time) space.
@@ -194,6 +196,8 @@ def _clustering_bc_darks(chip_filtered_df, delta_t=1, exp_tolerance=1.0):
     exp_tolerance : float
         DBSCAN neighbourhood radius in exposure time (seconds), after
         scaling.
+    camera : str
+        camera that was used to take images currently being processed
 
     Returns
     -------
@@ -207,7 +211,7 @@ def _clustering_bc_darks(chip_filtered_df, delta_t=1, exp_tolerance=1.0):
     cluster_offset = 0
     name_counter = defaultdict(int)
 
-    for readout, df_ro in chip_filtered_df.groupby('readout'):
+    for (readout, chip), df_ro in chip_filtered_df.groupby(['readout', 'chip']):
         df_ro = df_ro.sort_values('jd').reset_index(drop=True)
 
         X = df_ro[['jd', 'exptime']].astype(float).values
@@ -226,21 +230,24 @@ def _clustering_bc_darks(chip_filtered_df, delta_t=1, exp_tolerance=1.0):
                 continue
 
             sub = df_ro[df_ro['cluster'] == cl].copy()
-
+            sub['chip'] = chip
             t_start = sub['jd'].min()
             t_end = sub['jd'].max()
             mean_jd = 0.5 * (t_start + t_end)
 
             median_exptime = sub['exptime'].median()
-
             jd_utc = Time(mean_jd, format='jd').utc.strftime('%Y%m%d')
             exp_str = f"{int(round(median_exptime))}s"
 
             readout_val = sub['readout'].iloc[0]
-            readout_str = normalize_readout(readout_val)
+            if camera == 'moa':
+                readout_str = readout_val  # As MOA doesn't record readout mode in headers, but all moa images
+                                           # have the same readout
+            else:
+                readout_str = normalize_readout(readout_val)
             shape_val = sub['shape'].iloc[0]
 
-            base_name = f"master_dark_{jd_utc}_{exp_str}_{readout_str}_{int(shape_val)}"
+            base_name = f"master_dark_{jd_utc}_{exp_str}_{readout_str}_{int(shape_val)}_{int(chip)}"
 
             name_counter[base_name] += 1
             master_name = (base_name if name_counter[base_name] == 1
@@ -258,32 +265,35 @@ def _clustering_bc_darks(chip_filtered_df, delta_t=1, exp_tolerance=1.0):
     return pd.concat(result, ignore_index=True)
 
 
-def make_master_darks(exp_tol=1, dark_delta_t=1, num_cores=1):
+def make_master_darks(exp_tol=1, dark_delta_t=1, num_cores=1, camera=None):
     """
     Build any master dark frames not yet present in the master dark
     catalog, and update the catalog CSV.
 
     Compares the set of calibration clusters found in the current dark
     frame list against the master names already recorded (with a
-    successfully-built file) in `bc_master_dark_list.csv`, builds masters
+    successfully-built file) in `{camera}_master_dark_list.csv`, builds masters
     only for the new ones, and appends them to the catalog.
 
     Parameters
     ----------
     exp_tol : float
-        Passed to `_filter_bc_darks` as `exp_tol`.
+        Passed to `_filter_darks` as `exp_tol`.
     dark_delta_t : float
-        Passed to `_filter_bc_darks` as `dark_delta_t`.
+        Passed to `_filter_darks` as `dark_delta_t`.
     num_cores : int
         If greater than 1, build masters for different clusters in
         parallel threads.
     """
-    dark_list = _filter_bc_darks(exp_tol=exp_tol, dark_delta_t=dark_delta_t)
+    dark_list = _filter_darks(exp_tol=exp_tol, dark_delta_t=dark_delta_t, camera=camera)
     try:
-        masters = pd.read_csv(config.cal_list_dir() + 'bc_master_dark_list.csv')
+        masters = pd.read_csv(config.cal_list_dir() + f'{camera}_master_dark_list.csv')
     except Exception:
         masters = pd.DataFrame(columns=['name', 'telescope', 'exptime', 'jd', 'date', 'readout',
                                         'filename', 'nimages', 'shape', 'median', 'note'])
+
+    if camera == 'bc':
+        masters['chip'] = 0
 
     all_names = set(dark_list['master_name'].values) if len(dark_list) else set()
 
@@ -299,7 +309,7 @@ def make_master_darks(exp_tol=1, dark_delta_t=1, num_cores=1):
     master_names = set(masters.loc[successful_mask, 'name'].values) if len(masters) else set()
 
     dark_list = dark_list.reset_index(drop=True)
-    dark_list.to_csv(config.cal_list_dir() + 'temp_bc_dark_list_filtered.csv', index=False)
+    dark_list.to_csv(config.cal_list_dir() + f'temp_{camera}_dark_list_filtered.csv', index=False)
 
     new = all_names - master_names
     new = list(new)
@@ -311,12 +321,12 @@ def make_master_darks(exp_tol=1, dark_delta_t=1, num_cores=1):
     if len(new) > 0:
         if num_cores > 1:
             entries = Parallel(n_jobs=num_cores, backend="threading", prefer="threads")(
-                delayed(dark_processing)(updated_dark_list, cluster)
+                delayed(dark_processing)(updated_dark_list, cluster, camera=camera)
                 for cluster in tqdm(updated_dark_list['cluster'].unique(), desc='Processing files'))
         else:
             entries = []
             for cluster in tqdm(updated_dark_list['cluster'].unique(), desc='Processing files'):
-                entries.append(dark_processing(updated_dark_list, cluster))
+                entries.append(dark_processing(updated_dark_list, cluster, camera=camera))
 
         for entry in entries:
             if entry is not None:
@@ -325,9 +335,9 @@ def make_master_darks(exp_tol=1, dark_delta_t=1, num_cores=1):
     masters = masters.reset_index(drop=True)
     print('Done creating master darks, total masters:', len(masters))
 
-    masters.to_csv(config.cal_list_dir() + 'bc_master_dark_list.csv', index=False)
+    masters.to_csv(config.cal_list_dir() + f'{camera}_master_dark_list.csv', index=False)
 
-def _bc_master_darks(dark_list):
+def _master_darks(dark_list, camera):
     """
     Build a single master dark from the frames in `dark_list` (all rows
     are assumed to belong to the same cluster) and write it to disk.
@@ -340,7 +350,9 @@ def _bc_master_darks(dark_list):
     ----------
     dark_list : pandas.DataFrame
         Rows (all one cluster) from the clustered dark frame catalog, as
-        produced by `_clustering_bc_darks`.
+        produced by `_clustering_darks`.
+    camera : str
+        Camera used to take the images currently being processed
 
     Returns
     -------
@@ -356,13 +368,14 @@ def _bc_master_darks(dark_list):
     entry = {}
 
     entry['name'] = master_name
-    entry['telescope'] = 'B&C'
+    entry['telescope'] = camera
     entry['exptime'] = np.nanmean(dark_list['exptime'].astype(float))
     entry['readout'] = str(readout_mode)
     entry['jd'] = np.nanmean(dark_list['jd'].astype(float))
     entry['date'] = dark_list['date'].iloc[0]
     entry['nimages'] = len(files)
     entry['shape'] = int(dark_list['shape'].iloc[0])
+    entry['chip'] = int(dark_list['chip'].iloc[0])
 
     if len(files) < 3:
         logger.info(f'{master_name}: too few frames ({len(files)}) to build a master dark; skipping (will retry later if more arrive)')
@@ -394,16 +407,16 @@ def _bc_master_darks(dark_list):
 
     return pd.DataFrame([entry])
 
-def dark_processing(dark_list, cluster):
+def dark_processing(dark_list, cluster, camera=None):
     """
     Build a master dark for a single cluster ID within `dark_list`.
-    Thin wrapper around `_bc_master_darks` used as the per-cluster unit
+    Thin wrapper around `_master_darks` used as the per-cluster unit
     of work in `make_master_darks`'s (optionally parallel) loop.
     """
     sub_dark_list = dark_list[dark_list['cluster'] == cluster].copy()
-    return _bc_master_darks(sub_dark_list)
+    return _master_darks(sub_dark_list, camera=camera)
 
-def get_master_dark(jd, exptime, readout, exp_tol=1, date_tol=3, shape=2048):
+def get_master_dark(jd, exptime, readout, exp_tol=1, date_tol=3, shape=2048, chip=0, camera=None):
     """
     Find the closest-in-time suitable master dark for a given science
     frame's JD, exposure time, readout mode, and detector shape.
@@ -424,6 +437,10 @@ def get_master_dark(jd, exptime, readout, exp_tol=1, date_tol=3, shape=2048):
         frame and a candidate master dark's mean JD.
     shape : int
         Required detector shape (pixels per side).
+    chip : 0
+        Chip the image was taken on, 0 for B&C
+    camera : str
+        The camera used to take the images being analysed
 
     Returns
     -------
@@ -432,11 +449,14 @@ def get_master_dark(jd, exptime, readout, exp_tol=1, date_tol=3, shape=2048):
         from the science frame, or `('none', -999)` if no suitable master
         dark is found.
     """
-    catalogue = config.catalogue_file('bc_master_dark_list.csv')
+    catalogue = config.catalogue_file(f'{camera}_master_dark_list.csv')
     try:
         darks = pd.read_csv(catalogue)
     except Exception:
         return 'none', -999
+
+    if camera == 'bc':
+        darks['chip'] = 0
 
     darks = darks[darks['filename'] != 'IGNORED'].copy()
     if len(darks) == 0:
@@ -447,11 +467,12 @@ def get_master_dark(jd, exptime, readout, exp_tol=1, date_tol=3, shape=2048):
 
     readout_ind = dreadout == str(readout)
     exp_ind = np.abs(dexptime - float(exptime)) <= exp_tol
+    chip_ind = int(chip) == darks['chip'].values.astype(int)
 
     dshape = darks['shape'].values
     shape_ind = dshape.astype(int) == int(shape)
 
-    mask = exp_ind & readout_ind & shape_ind
+    mask = exp_ind & readout_ind & shape_ind & chip_ind
     good = darks.loc[mask]
 
     if len(good) == 0:
@@ -462,7 +483,6 @@ def get_master_dark(jd, exptime, readout, exp_tol=1, date_tol=3, shape=2048):
     diff = (jd - djd).astype(float)
     min_ind = np.argmin(np.abs(diff))
     t_diff = diff[min_ind]
-
     if abs(t_diff) >= date_tol:
         return 'none', -999
 

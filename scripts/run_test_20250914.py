@@ -9,45 +9,6 @@ What this does
    into every subfolder) using 30 cores. This updates
    bc_all_image_list.csv / bc_dark_image_list.csv / bc_flat_image_list.csv
    / bc_science_image_list.csv with anything not already catalogued --
-   organise_fli_files() only processes files it hasn't seen before, so
-   this is safe to re-run.
-2. Builds any missing master darks/flats (needed for step 3 -- reduction
-   looks up a master dark/flat via get_master_dark/get_master_flat, so
-   without this step every frame would fail with "No Dark!!!"/"No
-   Flat!!!" for the wrong reason). Already-built masters are skipped, so
-   this is cheap on a re-run.
-3. Runs the FULL pipeline (mode='modulo': reduction -> WCS solving ->
-   calibration) restricted to science files in
-   /home/phys/astro8/MJArchive/octans/20250914/.
-
-   This is deliberately the full chain, not just reduction, because the
-   goal of this run is to see where and how things fail across every
-   stage -- a frame can fail reduction (no dark/flat match), WCS solving
-   (no astrometric solution, timeout), or calibration (no Gaia matches,
-   too few isolated stars, bad filter mapping) for different reasons, and
-   each failure mode is logged with a specific reason rather than a bare
-   exception. At the end, this script prints a per-stage failure summary
-   pulled from the wcs/red/cal directory contents so you don't have to
-   dig through the log file to see the overall picture.
-
-Usage
------
-    python run_test_20250914.py
-
-Adjust SAVE_LOCATION below to wherever you want the test output written.
-"""
-
-"""
-One-off test run: organise the full archive, then run the FULL pipeline
-(reduction + WCS solving + calibration) on a single night, specifically to
-surface failure modes end-to-end.
-
-What this does
----------------
-1. Organises ALL files under /home/phys/astro8/MJArchive/octans/ (recursing
-   into every subfolder) using 30 cores. This updates
-   bc_all_image_list.csv / bc_dark_image_list.csv / bc_flat_image_list.csv
-   / bc_science_image_list.csv with anything not already catalogued --
    organise_fli_files() only processes files it hasn't seen before
    (including files previously marked telescope='bad'), so this is safe
    to re-run.
@@ -89,11 +50,11 @@ from otehiwai_pouakai.pipeline import Pouakai, setup_logging
 from otehiwai_pouakai.matau import get_file_paths
 from otehiwai_pouakai.failure_ledger import load_known_failures, load_all_failures
 
-NUM_CORES = 30
+NUM_CORES = 50
 ORGANISE_GLOB = '/home/phys/astro8/MJArchive/octans/'          # full archive, all subfolders
-# TEST_NIGHT_GLOB = '/home/phys/astro8/MJArchive/octans/20250914/*.fit'  # single night to run
-TEST_NIGHT_GLOB = '/home/phys/astro8/MJArchive/octans/ASTR211_2025/20250823/*.fit'
-SAVE_LOCATION = '/home/users/zgl12/Pouakai_Test_20250914/'      # adjust as needed
+# TEST_NIGHT_GLOB = '/home/phys/astro8/MJArchive/octans/20261116/*.fit'  # single night to run for B&C
+TEST_NIGHT_GLOB = '/home/phys/astro8/MJArchive/MOA/ALERT/A19*wasp19b-R-3.fit.gz'  # images to run for moa
+SAVE_LOCATION = '/home/users/tke61/Pouakai_moa_full_test_wasp19b/'      # adjust as needed
 
 # Calibration matching tolerances -- see calibration_saurus.py docstring.
 # The previous default (match_tol_px=1.0) was tighter than typical
@@ -102,9 +63,9 @@ SAVE_LOCATION = '/home/users/zgl12/Pouakai_Test_20250914/'      # adjust as need
 MATCH_TOL_PX = 2.5
 ISOLATION_RADIUS_PX = 21.0
 
-# Set True to force every stage to re-attempt files that failed in a
+# Set False to force every stage to re-attempt files that failed in a
 # previous run of this script (e.g. after changing the tolerances above).
-RETRY_KNOWN_FAILURES = True
+SKIP_KNOWN_FAILURES = False
 
 
 def _print_stage_summary(logger, save_location, n_science_input):
@@ -177,7 +138,7 @@ def main():
         f'Logging to {log_file}',
         f'Using {NUM_CORES} cores throughout',
         f'match_tol_px={MATCH_TOL_PX}, isolation_radius_px={ISOLATION_RADIUS_PX}, '
-        f'retry_known_failures={RETRY_KNOWN_FAILURES}',
+        f'retry_known_failures={not SKIP_KNOWN_FAILURES}',
     ]
 
     # Step 3 needs an explicit file list for just the test night.
@@ -185,7 +146,7 @@ def main():
     test_files = get_file_paths(TEST_NIGHT_GLOB)
     startup_msgs.append(f'Resolved {len(test_files)} science files for 20250914 test run')
 
-    if RETRY_KNOWN_FAILURES:
+    if not SKIP_KNOWN_FAILURES:
         for stage in ('reduction', 'wcs', 'calibration'):
             n = len(load_known_failures(SAVE_LOCATION, stage))
             if n:
@@ -216,10 +177,11 @@ def main():
     # mode='modulo' runs the FULL chain: reduction -> WCS solving ->
     # calibration, so failure modes at every stage are visible.
     Pouakai(files=test_files, save_location=SAVE_LOCATION, num_cores=NUM_CORES,
-            organise_files=True, make_masters=True, run=True, mode='modulo',
+            organise_files=True, make_masters=True, run=True, mode='cal',
             dark_exp_tol=3, dark_date_tol=12, dark_delta_t=12,
             flat_exp_tol=3, flat_date_tol=45, flat_delta_t=15,
-            match_tol_px=MATCH_TOL_PX, isolation_radius_px=ISOLATION_RADIUS_PX, subtract_background=True)
+            match_tol_px=MATCH_TOL_PX, isolation_radius_px=ISOLATION_RADIUS_PX, subtract_background=True, camera='moa',  # camera can be bc or moa
+            skip_known_failures=SKIP_KNOWN_FAILURES)
 
     _print_stage_summary(logger, SAVE_LOCATION, len(test_files))
     logger.info('Test run complete.')

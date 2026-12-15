@@ -82,19 +82,26 @@ logger = logging.getLogger(__name__)
 warnings.filterwarnings("ignore", category=UserWarning, module="sklearn")
 warnings.filterwarnings('ignore')
 
+# Header entry to get the filter for a given camera
+_FILTER_HEADERS = {
+    'moa': {'jd': 'JDSTART', 'filter': 'COLOUR'},
+    'bc': {'jd': "JD", 'filter': 'COLOUR'},
+}
+
 # Recognised filter -> calibrimbore band-name mapping. Add an entry here to
 # support calibrating a new filter. Anything not listed (or listed in
 # _NARROWBAND_FILTERS below) raises a FilterMappingError from `_get_filter`
 # instead of calibrating against the wrong band.
 _FILTER_MAP = {
-    'V': 'bessell_V',
-    'I': 'bessell_I',
-    'Blue': 'bessell_B',
-    'Red': 'bessell_R',
-    'g': 'sloan_g',
-    'r': 'sloan_r',
-    'i': 'sloan_i',
-    'z': 'sloan_z',
+    'bc_V': 'bessell_V',
+    'bc_I': 'bessell_I',
+    'bc_Blue': 'bessell_B',
+    'bc_Red': 'bessell_R',
+    'bc_g': 'sloan_g',
+    'bc_r': 'sloan_r',
+    'bc_i': 'sloan_i',
+    'bc_z': 'sloan_z',
+    'moa_R': 'MOA-R'
 }
 
 # Narrowband emission-line filters this pipeline's FITS headers can carry.
@@ -107,7 +114,6 @@ _FILTER_MAP = {
 # standard-star calibration method instead -- this pipeline will raise
 # NarrowbandFilterError rather than attempt it.
 _NARROWBAND_FILTERS = {'Halpha', 'OIII', 'SII', 'Methane', 'NII', 'SIII', 'Hbeta'}
-
 
 class FilterMappingError(ValueError):
     """Raised when a FITS FILTER header value has no known calibration mapping."""
@@ -189,7 +195,8 @@ class cal_photom():
                  psf_error_inflation_max_scale=8.0,
                  epsf_sampling_candidates=(3, 2),
                  assess_spatial_variation=True,
-                 pixel_scale_arcsec=0.72):
+                 pixel_scale_arcsec=0.72,
+                 camera=None):
         '''
         Parameters
         ----------
@@ -301,6 +308,8 @@ class cal_photom():
             this ceiling, that's worth checking against
             calibration_diagnostics.py's `--full` trace, as it may mean
             this field needs a different scale.
+        camera : str
+            The camera used to take the obervations being analysed
         '''
         self.file = file
         self.data = data
@@ -343,6 +352,7 @@ class cal_photom():
         self.epsf_quality = None
         self.frame_quality = None
         self.median_contam_frac = np.nan
+        self.camera = camera
 
         if run:
             self.cal_files_location = config.validate_calibration_inputs()
@@ -701,7 +711,7 @@ class cal_photom():
             self.band = self._band_override
             return
 
-        raw = self.header['FILTER'].strip(' ')
+        raw = self.camera + '_' + self.header[_FILTER_HEADERS[self.camera]['filter']].strip(' ')
 
         if raw in _FILTER_MAP:
             self.band = _FILTER_MAP[raw]
@@ -969,7 +979,7 @@ class cal_photom():
         tab = deepcopy(cat)
 
         gaia_epoch = Time(2016.0, format='jyear', scale='tt')
-        image_time = Time(self.header['JD'], format='jd', scale='utc')
+        image_time = Time(self.header[_FILTER_HEADERS[self.camera]['jd']], format='jd', scale='utc')
 
         # Missing pm -> pm=0 rather than dropping the star -- Gaia's
         # pmra/pmdec are NaN for a real fraction of sources (fainter

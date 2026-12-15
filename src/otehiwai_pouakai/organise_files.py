@@ -5,7 +5,7 @@ File discovery and cataloging for the B&C reduction pipeline.
 any not already present in the master image catalog (`open_and_inspect`),
 classifies each by image type (dark/flat/bias/science) from its FITS
 header, and writes the updated catalog CSVs used by the rest of the
-pipeline (`bc_all_image_list.csv` plus per-type subsets).
+pipeline (`{camera}_all_image_list.csv` plus per-type subsets).
 """
 
 from astropy.io import fits
@@ -27,9 +27,12 @@ logger = logging.getLogger(__name__)
 
 from . import config
 
-_REQUIRED_KEYS = ['IMAGETYP', 'EXPTIME', 'JD', 'DATE-OBS', 'READOUTM']
+# Store all the required keys for all known cameras
+_REQUIRED_KEYS = {'bc': {'image_type': 'IMAGETYP', 'exp': 'EXPTIME', 'jd': 'JD', 'date': 'DATE-OBS', 'readout': 'READOUTM'}, 'moa': {'run': 'RUN', 'exp': 'EXPTIME', 'jd': 'JDSTART', 'date': 'DATE-OBS', 'time': 'TIME-OBS'}}
+_MOA_IMG_TYPES = {'A': 'science', 'D': 'dark', 'F': 'flat', 'B': 'bias'}
+_IMAGE_SUFFIXES = {'bc': '.fit', 'moa': '.fit.gz'}
 
-def open_and_inspect(file):
+def open_and_inspect(file, camera=None):
     """
     Inspect a single FITS file and return a one-row DataFrame describing
     it: image type (dark/flat/bias/science), object name, exposure time,
@@ -45,6 +48,7 @@ def open_and_inspect(file):
     ----------
     file : str or Path
         Path to the FITS file to inspect.
+    camera : camera the file was taken with (determines fits header keys to use)
 
     Returns
     -------
@@ -59,18 +63,42 @@ def open_and_inspect(file):
             header = hdul[0].header
             data = hdul[0].data
 
-            missing = [k for k in _REQUIRED_KEYS if k not in header]
+            missing = [k for k in _REQUIRED_KEYS[camera].values if k not in header]
             if missing:
                 raise KeyError(f'missing header keys: {missing}')
 
-            imagetype = header['IMAGETYP'].lower()
+            # Do operations that are camera specific
+            if camera == 'bc':  # B&C telescope
+                imagetype = header['IMAGETYP'].lower()
+                entry['date'] = header['DATE-OBS'].strip()
+                entry['readout'] = header['READOUTM'].strip()
+                entry['band'] = camera + '_' + header.get('FILTER', 'Clear').strip()
+                obj = header.get('OBJECT', None).strip()
+                entry['jd'] = header['JD']
+                entry['chip'] = 0
+
+            elif camera == 'moa':  # MOA telescope
+                intended_type = file.split("/")[6][0]
+                image_prefix = header['RUN'].strip()[0]
+                if intended_type == image_prefix:
+                    imagetype = _MOA_IMG_TYPES[image_prefix]
+                else:
+                    raise Exception(f"File found in the wrong folder, file type is {image_prefix} but found in {intended_type} folder")
+                entry['date'] = header['DATE-OBS'].strip() + 'T' + header['TIME-OBS'].strip()
+                entry['readout'] = 'standard_moa_readout'
+                entry['band'] = camera + '_' + header.get('COLOUR', 'Clear').strip()
+                obj = header.get('FIELD', None)
+                entry['jd'] = header['JDSTART']
+                if entry['jd'] < 0:
+                    raise Exception("Invalid JD, potentially caused by taking after a flat on moa (camera issue)")
+                entry['chip'] = header['CHIP']
+                if int(entry['chip']) in [0, 99]:
+                    logger.warning(f'{file}: not an expected chip; check how files are selected')
 
             entry['name'] = file.split('/')[-1].split('.')[0]
-            entry['telescope'] = 'bc'
+            entry['telescope'] = camera
             entry['exptime'] = header['EXPTIME']
-            entry['jd'] = header['JD']
-            entry['date'] = header['DATE-OBS']
-            entry['readout'] = header['READOUTM']
+
             entry['shape'] = data.shape[0] if data is not None else -1
             entry['median'] = float(np.nanmedian(data)) if data is not None else np.nan
             entry['filename'] = file
@@ -86,10 +114,8 @@ def open_and_inspect(file):
                 entry['object'] = 'bias'
             else:
                 entry['imagetype'] = 'science'
-                obj = header.get('OBJECT', None)
                 entry['object'] = obj.replace(' ', '') if obj else 'unknown'
 
-            entry['band'] = header.get('FILTER', 'Clear')
 
     except Exception as e:
         logger.warning(f'{file}: failed to inspect ({e}); marking telescope=bad')
@@ -108,21 +134,21 @@ class organise_fli_files():
     each time.
     """
 
-    def __init__(self, num_cores=1, retry_bad=False, fli_dir=None):
+    def __init__(self, num_cores=1, camera=None, retry_bad=False, all_files_dir=None):
         """
         Parameters
         ----------
         num_cores : int
             If greater than 1, inspect newly discovered files in
             parallel threads.
-        fli_dir : str or None
+        all_files_dir : str or None
             Root of the raw FITS archive to walk recursively for new
-            files. Defaults to `POUAKAI_RAW_ARCHIVE_DIR` at construction time.
+            files. Defaults to `POUAKAI_{camera}_RAW_ARCHIVE_DIR` at construction time.
             Must be an existing, readable directory. Raises
             `config.ConfigurationError` if missing or invalid.
         retry_bad : bool
             A file that fails inspection is recorded with
-            `telescope='bad'` in `bc_all_image_list.csv`; since its
+            `telescope='bad'` in {camera}_all_image_list.csv`; since its
             filename is then present in the catalog, it is excluded from
             `updated_files` on every subsequent run, so bad files are
             never silently re-attempted (good for cron efficiency). To
@@ -131,14 +157,23 @@ class organise_fli_files():
             `retry_bad=True`: this removes existing `telescope='bad'`
             rows before diffing against the current file list, so those
             files are treated as "new" again and re-inspected.
+        camera : str
+            The camera that the data to be analyszed was taken on, currently can be 'moa'
+            or 'bc'
         """
         self.num_cores = num_cores
+        self.camera = camera
 
-        resolved_fli_dir = config.raw_archive_dir() if fli_dir is None else fli_dir
-        root = Path(config.require_input_dir(resolved_fli_dir, 'POUAKAI_RAW_ARCHIVE_DIR / fli_dir'))
+        resolved_dir = config.raw_archive_dir(self.camera) if all_files_dir is None else all_files_dir
+        root = Path(config.require_input_dir(resolved_dir, f'POUAKAI_{self.camera.upper()}_RAW_ARCHIVE_DIR / fli_dir'))
         self.cal_list_path = config.cal_list_dir()
 
-        files = list(root.rglob("*.fit*"))
+        files = list(root.rglob('*' + _IMAGE_SUFFIXES[self.camera]))
+        if self.camera == 'moa':
+            mosaics_to_skip = set(root.rglob("*-0.fit.gz"))
+            focus_images_to_skip = set(root.rglob("*-99.fit.gz"))
+            files = list(set(files) - mosaics_to_skip - focus_images_to_skip)
+
         self.files = files
         print(f"Found {len(files)} files")
 
@@ -159,10 +194,10 @@ class organise_fli_files():
         self.process_files(updated_files)
 
         print(f"Total of {len(self.all_image_df)} files in the database")
-        self.all_image_df.to_csv(self.cal_list_path + 'bc_all_image_list.csv', index=False)
+        self.all_image_df.to_csv(self.cal_list_path + f'{self.camera}_all_image_list.csv', index=False)
 
         for saving in ['dark', 'science', 'flat']:
-            self.all_image_df[self.all_image_df['imagetype'] == saving].to_csv(self.cal_list_path + f'bc_{saving}_image_list.csv', index=False)
+            self.all_image_df[self.all_image_df['imagetype'] == saving].to_csv(self.cal_list_path + f'{self.camera}_{saving}_image_list.csv', index=False)
 
     def _loading_dataframes(self):
         """
@@ -172,12 +207,20 @@ class organise_fli_files():
         """
         config.ensure_output_dir(self.cal_list_path, 'POUAKAI_CAL_LIST_DIR')
 
-        if not os.path.exists(self.cal_list_path + 'bc_all_image_list.csv'):
-            all_image_df = pd.DataFrame(columns=['name', 'telescope', 'imagetype', 'exptime', 'jd',
-                                                  'date', 'band', 'readout', 'shape', 'median',
-                                                  'object', 'filename'])
+        if not os.path.exists(self.cal_list_path + f'{self.camera}_all_image_list.csv'):
+            if self.camera == 'bc':
+                all_image_df = pd.DataFrame(columns=['name', 'telescope', 'imagetype', 'exptime', 'jd',
+                                                    'date', 'band', 'readout', 'shape', 'median',
+                                                    'object', 'filename'])
+                
+            else:
+                all_image_df = pd.DataFrame(columns=['name', 'telescope', 'imagetype', 'exptime', 'jd',
+                                                                    'date', 'band', 'readout', 'shape', 'median',
+                                                                    'object', 'filename', 'chip'])
         else:
-            all_image_df = pd.read_csv(self.cal_list_path + 'bc_all_image_list.csv')
+            all_image_df = pd.read_csv(self.cal_list_path + f'{self.camera}_all_image_list.csv')
+            if self.camera == 'bc':
+                all_image_df['chip'] = 0
 
         self.all_image_df = all_image_df
 
@@ -201,10 +244,10 @@ class organise_fli_files():
 
         if self.num_cores > 1:
             entries = Parallel(n_jobs=self.num_cores, backend="threading", prefer="threads")(
-                delayed(open_and_inspect)(updated_file)
+                delayed(open_and_inspect)(updated_file, self.camera)
                 for updated_file in tqdm(updated_files, desc='Processing files'))
         else:
-            entries = [open_and_inspect(updated_file) for updated_file in tqdm(updated_files, desc='Processing files')]
+            entries = [open_and_inspect(updated_file, self.camera) for updated_file in tqdm(updated_files, desc='Processing files')]
 
         for entry in entries:
             if entry is not None:
